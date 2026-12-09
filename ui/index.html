@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Self-Hosted vLLM Inference Benchmark</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <div class="eyebrow" id="hw-eyebrow">REAL CLOUD GPU BENCHMARK</div>
+        <h1>Self-Hosted vLLM Inference Benchmark</h1>
+        <p class="subtitle" id="run-subtitle">Loading recorded cloud GPU measurements...</p>
+      </div>
+      <div class="topbar-actions">
+        <span class="badge badge-ok" id="mode-badge">Real vLLM on Cloud GPU</span>
+        <button id="theme-toggle" class="btn" type="button" aria-label="Toggle color theme">Light mode</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="kpi-grid" id="kpi-grid" aria-label="Headline benchmark metrics"></section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Concurrency Sweep: BF16 vs. AWQ 4-bit (c = 1 to 32)</h2>
+          <p class="muted">Identical 64-prompt seeded workload (seed 20261209, max_tokens=160, prefix caching disabled).</p>
+        </div>
+        <div class="segmented" role="group" aria-label="Latency metric selector">
+          <button type="button" class="seg-btn active" data-lat-metric="ttft_p95_ms">TTFT p95</button>
+          <button type="button" class="seg-btn" data-lat-metric="ttft_p50_ms">TTFT p50</button>
+          <button type="button" class="seg-btn" data-lat-metric="tpot_p50_ms">TPOT p50</button>
+          <button type="button" class="seg-btn" data-lat-metric="e2e_p95_ms">E2E p95</button>
+        </div>
+      </div>
+      <div class="charts-two-col">
+        <div class="chart-panel">
+          <h3>Aggregate Output Throughput (tokens / sec)</h3>
+          <div id="chart-throughput" class="svg-chart"></div>
+        </div>
+        <div class="chart-panel">
+          <h3 id="latency-chart-title">TTFT p95 Latency (ms)</h3>
+          <div id="chart-latency" class="svg-chart"></div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table id="sweep-table">
+          <thead>
+            <tr>
+              <th>Config</th>
+              <th class="num">c</th>
+              <th class="num">Reqs OK</th>
+              <th class="num">Out tok/s</th>
+              <th class="num">TTFT p50 (ms)</th>
+              <th class="num">TTFT p95 (ms)</th>
+              <th class="num">TPOT p50 (ms)</th>
+              <th class="num">E2E p95 (ms)</th>
+              <th class="num">Peak VRAM (MB)</th>
+              <th class="num">Peak KV %</th>
+              <th class="num">$/1M Out (100%)</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="two-col">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>VRAM Footprint &amp; KV-Cache Headroom</h2>
+            <p class="muted">Measured from vLLM engine startup telemetry and 500 ms nvidia-smi polling.</p>
+          </div>
+        </div>
+        <div id="chart-vram" class="svg-chart"></div>
+        <div class="kv-compare-grid" id="kv-compare-grid"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Injected Overload: c = 64 Saturation Burst</h2>
+            <p class="muted">64 simultaneous SSE streams against max-num-seqs=16: raw vLLM queue vs. bounded 429 admission.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="overload-table">
+            <thead>
+              <tr>
+                <th>Experiment</th>
+                <th class="num">OK / Shed</th>
+                <th class="num">TTFT p50</th>
+                <th class="num">TTFT p95</th>
+                <th class="num">E2E p95</th>
+                <th class="num">Peak Wait Q</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div id="chart-overload" class="svg-chart"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Self-Hosted vs. Hosted API Break-Even Calculator</h2>
+          <p class="muted">Fixed hourly GPU cost amortized over measured steady-state output throughput across sustained utilization.</p>
+        </div>
+      </div>
+      <div class="controls-bar">
+        <label class="control">
+          <span>GPU Hourly Rate ($/hr)</span>
+          <div class="control-row">
+            <input type="range" id="input-gpu-rate" min="0.40" max="3.00" step="0.05" value="1.00" />
+            <strong id="val-gpu-rate" class="mono">$1.00/hr</strong>
+          </div>
+          <div class="preset-row">
+            <button type="button" class="chip" data-gpu-rate="0.80">L4 ($0.80)</button>
+            <button type="button" class="chip" data-gpu-rate="1.00">A10G ($1.00)</button>
+            <button type="button" class="chip" data-gpu-rate="1.80">L40S ($1.80)</button>
+            <button type="button" class="chip" data-gpu-rate="2.50">A100 ($2.50)</button>
+          </div>
+        </label>
+        <label class="control">
+          <span>Hosted API Output Price ($/1M out tokens)</span>
+          <div class="control-row">
+            <input type="range" id="input-hosted-rate" min="0.10" max="4.00" step="0.02" value="0.20" />
+            <strong id="val-hosted-rate" class="mono">$0.20/1M</strong>
+          </div>
+          <div class="preset-row">
+            <button type="button" class="chip" data-hosted-rate="0.20">HF Router ($0.20)</button>
+            <button type="button" class="chip" data-hosted-rate="0.22">Bedrock Llama 8B ($0.22)</button>
+            <button type="button" class="chip" data-hosted-rate="1.25">Bedrock Haiku 3 ($1.25)</button>
+          </div>
+        </label>
+        <div class="breakeven-callout" id="breakeven-callout"></div>
+      </div>
+
+      <div class="charts-two-col">
+        <div class="chart-panel">
+          <h3>$/1M Output Tokens vs. Sustained GPU Utilization</h3>
+          <div id="chart-breakeven" class="svg-chart"></div>
+        </div>
+        <div class="table-wrap">
+          <table id="breakeven-table">
+            <thead>
+              <tr>
+                <th class="num">GPU Util %</th>
+                <th class="num">BF16 Eff tok/s</th>
+                <th class="num">AWQ4 Eff tok/s</th>
+                <th class="num">BF16 $/1M Out</th>
+                <th class="num">AWQ4 $/1M Out</th>
+                <th class="num">Hosted $/1M Out</th>
+                <th>Winner</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Recorded Request-Level SSE Trace Inspector</h2>
+          <p class="muted">Individual HTTP streaming requests recorded directly from vLLM on cloud GPU.</p>
+        </div>
+        <div class="filters">
+          <select id="filter-config" aria-label="Filter by config">
+            <option value="">All configs</option>
+          </select>
+          <select id="filter-scenario" aria-label="Filter by scenario">
+            <option value="">All scenarios</option>
+          </select>
+          <select id="filter-conc" aria-label="Filter by concurrency">
+            <option value="">All concurrency</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap trace-scroll">
+        <table id="traces-table">
+          <thead>
+            <tr>
+              <th>Config</th>
+              <th>Scenario</th>
+              <th class="num">c</th>
+              <th>Prompt</th>
+              <th class="num">HTTP</th>
+              <th class="num">Prompt Tok</th>
+              <th class="num">Out Tok</th>
+              <th class="num">TTFT (ms)</th>
+              <th class="num">TPOT (ms)</th>
+              <th class="num">E2E (ms)</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>System Architecture</h2>
+          <p class="muted">Excalidraw diagram showing normal SSE streaming path (black) and c=64 overload shedding path (red dashed).</p>
+        </div>
+      </div>
+      <div class="arch-frame">
+        <img src="data/architecture.svg" alt="Self-hosted vLLM inference architecture diagram" />
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Self-hosted vLLM inference benchmark · Data source: <code>bench/results/results.json</code> (real HF Jobs GPU execution)</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

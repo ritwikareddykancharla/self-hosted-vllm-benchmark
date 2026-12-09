@@ -1,0 +1,79 @@
+services:
+  vllm-bf16:
+    image: vllm/vllm-openai:latest
+    profiles: ["bf16"]
+    command:
+      - Qwen/Qwen2.5-7B-Instruct
+      - --dtype
+      - bfloat16
+      - --max-model-len
+      - "2048"
+      - --gpu-memory-utilization
+      - "0.90"
+      - --max-num-seqs
+      - "64"
+      - --no-enable-prefix-caching
+      - --port
+      - "8000"
+    environment:
+      - HF_TOKEN=${HF_TOKEN:-}
+    ports:
+      - "8000:8000"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  vllm-awq4:
+    image: vllm/vllm-openai:latest
+    profiles: ["awq4"]
+    command:
+      - Qwen/Qwen2.5-7B-Instruct-AWQ
+      - --dtype
+      - float16
+      - --max-model-len
+      - "2048"
+      - --gpu-memory-utilization
+      - "0.90"
+      - --max-num-seqs
+      - "64"
+      - --no-enable-prefix-caching
+      - --port
+      - "8000"
+    environment:
+      - HF_TOKEN=${HF_TOKEN:-}
+    ports:
+      - "8000:8000"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  gateway:
+    build: .
+    environment:
+      - VLLM_UPSTREAM_URL=http://vllm-awq4:8000
+      - MAX_INFLIGHT=16
+      - MAX_QUEUE=8
+      - QUEUE_TIMEOUT_S=10.0
+    ports:
+      - "8080:8080"
+
+  baseline:
+    build: .
+    command: ["uv", "run", "vllm-bench", "serve", "--host", "0.0.0.0", "--port", "8081", "--mode", "baseline", "--upstream", "http://vllm-awq4:8000"]
+    ports:
+      - "8081:8081"
+
+  loadgen:
+    build: .
+    profiles: ["bench"]
+    command: ["uv", "run", "vllm-bench", "sweep", "--base-url", "http://gateway:8080", "--model", "Qwen/Qwen2.5-7B-Instruct-AWQ", "--concurrency", "16", "--requests", "32"]
+    depends_on:
+      - gateway
