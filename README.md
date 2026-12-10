@@ -1,20 +1,23 @@
 # Self-hosted vLLM inference stack and cloud GPU benchmark
 
-**Design:** [doc/system_design.md](doc/system_design.md) · **API:** [doc/api.md](doc/api.md) · **Raw GPU Artifacts:** [ritwika96/vllm-quant-benchmark-results](https://huggingface.co/datasets/ritwika96/vllm-quant-benchmark-results)
+**Design:** [doc/system_design.md](doc/system_design.md) · **API:** [doc/api.md](doc/api.md) · **Staff Review:** [doc/fable52_review.md](doc/fable52_review.md) · **Raw GPU Artifacts:** [ritwika96/vllm-quant-benchmark-results](https://huggingface.co/datasets/ritwika96/vllm-quant-benchmark-results)
 
-A self-hosted open-model inference stack built around **vLLM**, an asynchronous OpenAI SSE streaming load generator, a bounded admission-control FastAPI proxy (compared against a naive unbounded pass-through baseline), a utilization break-even cost engine, and a real cloud GPU benchmark comparing **unquantized BF16** (`Qwen/Qwen2.5-7B-Instruct`) against **quantized AWQ 4-bit** (`Qwen/Qwen2.5-7B-Instruct-AWQ`) on a real **NVIDIA A10G (24 GB)** via Hugging Face Jobs (`hf jobs`).
+A self-hosted open-model inference stack built around **vLLM**, an asynchronous OpenAI SSE streaming load generator, a bounded admission-control FastAPI proxy (compared against a naive unbounded pass-through baseline), a utilization break-even cost engine, and an NVIDIA A10G cloud GPU benchmark comparing **unquantized BF16** (`Qwen/Qwen2.5-7B-Instruct`) against **quantized AWQ 4-bit** (`Qwen/Qwen2.5-7B-Instruct-AWQ`) via Hugging Face Jobs (`hf jobs`).
 
-- **Real cloud GPU execution:** Executed end-to-end on Hugging Face Jobs (`a10g-small`, NVIDIA A10G 23,028 MB VRAM, driver `620.73.04`, `vllm/vllm-openai:latest`, **vLLM `0.35.0`**, `$1.00/hr`), HF Job [`6b18f04b6c85904311536696`](https://huggingface.co/jobs/ritwika96/6b18f04b6c85904311536696). All 472 request-level streaming traces and telemetry summaries are checked in under [`bench/results/`](bench/results/).
-- **Quantization impact measured on real silicon:** Moving `Qwen2.5-7B-Instruct` from BF16 (`14.28 GiB` weights) to AWQ 4-bit (`5.28 GiB` weights) reclaimed **`9.00 GiB`** VRAM (`-63.0%`), expanded PagedAttention KV-cache capacity **`3.02x`** (`82,944` -> `250,880` tokens), sped up single-stream decode **`3.07x`** (`30.5` -> `93.6` tok/s), and increased aggregate throughput at `c = 32` **`2.11x`** (`792.9` -> `1,675.3` output tok/s).
-- **Deliberately injected overload (`c = 64` saturation burst):** Against `--max-num-seqs 16`, a naive unbounded proxy pushed 48 requests into vLLM's internal waiting queue (`TTFT p95 = 7,469.1 ms`, `E2E p95 = 9,333.8 ms`). Putting our bounded admission controller (`max_inflight=16, max_queue=8`) in front fast-failed 40 excess requests with `HTTP 429 + Retry-After`, kept vLLM's waiting queue at **`0`**, and cut admitted `TTFT p95` by **`15.5x`** (`482.6 ms`).
-- **Self-hosted vs. hosted API unit economics:** Exact `$/1M output tokens` break-even curves across 10%–100% sustained GPU utilization. On a `$1.00/hr` A10G, unquantized BF16 (`$0.3503/1M out` at 100% util) **never** beats `$0.20/1M` HF Router serverless pricing; AWQ 4-bit crosses `$0.20/1M` at **`82.9%`** utilization, beats `$0.22/1M` Bedrock Llama 8B at **`75.4%`**, and beats `$1.25/1M` Bedrock Claude 3 Haiku at just **`13.3%`** utilization.
+- **Cloud GPU execution & provenance:** Executed end-to-end on Hugging Face Jobs (`a10g-small`, NVIDIA A10G `23,028 MB` VRAM, driver `620.73.04`, `vllm/vllm-openai:latest`, **vLLM `0.35.0`**, `$1.00/hr`), HF Job [`6b18f04b6c85904311536696`](https://huggingface.co/jobs/ritwika96/6b18f04b6c85904311536696). All **472 recorded request traces** (`432` A10G vLLM SSE streaming requests + `40` in-process admission-shed `429` records) and telemetry summaries are checked in under [`bench/results/`](bench/results/).
+- **Quantization impact on NVIDIA A10G:** Moving `Qwen2.5-7B-Instruct` from BF16 (`14.28 GiB` weights) to AWQ 4-bit (`5.28 GiB` weights) reclaimed **`9.00 GiB`** VRAM (`-63.0%`), expanded vLLM's allocated PagedAttention KV-cache capacity **`3.02×`** (`82,944` -> `250,880` tokens; `40` -> `122` full-2,048-token concurrent sequences), sped up single-stream decode **`3.07×`** (`30.5` -> `93.6` tok/s), and increased `c = 32` aggregate output throughput **`2.11×`** (`792.9` -> `1,675.3` output tok/s). *(Note: accuracy/perplexity was not evaluated on this AWQ checkpoint in this run; see [Engineering Trade-Offs](#engineering-trade-offs).)*
+- **Two-knob overload control (`c = 64` saturation burst):**
+  - Raising `--max-num-seqs 64` served all `64/64` requests (`0` shed) at **`1,890.5` output tok/s** and `TTFT p95 = 1,945.9 ms`, **but degraded decode TPOT p50 by `2.27×`** (`11.75` -> `26.72 ms`). `max-num-seqs` is therefore the **TPOT / decode-latency knob**.
+  - Keeping `--max-num-seqs 16` preserves interactive decode speed (`TPOT p50 ≈ 11.75 ms`), but an unbounded proxy pushed `48` excess arrivals into vLLM's internal waiting queue (`TTFT p95 = 7,469.1 ms`, `E2E p95 = 9,333.8 ms`). Capping in-system concurrency (`16` inflight + `8` queue, shedding `40/64` excess requests) eliminated vLLM's internal queue (`peak_waiting_reqs = 0`) and reduced **in-vLLM service TTFT p95 by `15.5×`** (`482.6 ms`). *(Measurement note: in the GPU script `run_vllm_gpu_bench.py:578`, admission ran in-process and started the timer after semaphore acquisition; including the ~2.35 s Wave-1 wait for the 8 queued requests, reconstructed client-observed TTFT p95 is `~2.6 s` (`~2.9×` better than `7.47 s`), while the standalone FastAPI gateway implements the real HTTP `429 + Retry-After` and `X-Queue-Wait-Ms` boundary verified in offline integration tests.)*
+- **Self-hosted vs. hosted API unit economics:** Exact `$/1M` break-even curves across 5%–100% sustained GPU utilization on a `$1.00/hr` A10G. Using `c = 32` SLO-bounded output throughput (`1,675.3` tok/s, `$0.1658/1M out`), unquantized BF16 (`$0.3503/1M out` at 100% util) **never** beats `$0.20/1M` HF Router serverless pricing; AWQ 4-bit crosses `$0.20/1M out` at **`82.9%`** utilization (`75.4%` vs. `$0.22/1M` Bedrock Llama 3.1 8B; `13.3%` vs. `$1.25/1M` Bedrock Claude 3 Haiku, which is a proprietary-tier reference rather than a quality-equivalent comparator). On **blended input+output tokens** (`2,996.8 total tok/s` = `$0.0927/1M total` at this `126:160` prompt:output ratio), AWQ 4-bit crosses `$0.20/1M` at **`46.3%`** (`42.1%` vs. flat `$0.22/1M`) — though adding an N+1 HA replica on a 1-GPU service (`(N+1)/N = 2×`) doubles required utilization to **`165.8%`** (output-only vs. `$0.20`) / **`84.3%`** (blended vs. `$0.22`).
 
 ## Architecture
 
 ![Architecture: streaming SSE request path through bounded admission gate and vLLM continuous batching engine, with c=64 overload shedding vs naive baseline in red dashed](doc/architecture.svg)
 
 - Editable source of the drawing: [`doc/architecture.excalidraw`](doc/architecture.excalidraw) (generated by [`doc/make_architecture.py`](doc/make_architecture.py))
-- Low-level design, memory math, and failure modes: [`doc/system_design.md`](doc/system_design.md)
+- Low-level design, VRAM/roofline math, methodology caveats, and failure modes: [`doc/system_design.md`](doc/system_design.md)
+- Staff ML Infra review & remediation log: [`doc/fable52_review.md`](doc/fable52_review.md)
 - HTTP API specification: [`doc/api.md`](doc/api.md)
 
 ## Quickstart
@@ -23,7 +26,7 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.12+.
 
 ```bash
 uv sync --dev
-uv run pytest -v                           # 20 unit & integration tests (offline)
+uv run pytest -v                           # 21 unit & integration tests (offline)
 uv run ruff check src tests scripts        # lint check
 
 # Start the bounded admission gateway + Benchmark Explorer UI at http://127.0.0.1:8080/
@@ -42,7 +45,8 @@ uv run vllm-bench breakeven --gpu-hourly-usd 1.00 --peak-bf16-tps 792.9 --peak-a
 # 1. Regenerate the deterministic 64-prompt dataset (seed=20261209)
 uv run python scripts/gen_dataset.py
 
-# 2. Run the full BF16 vs AWQ 4-bit + c=64 overload benchmark on a real cloud GPU
+# 2. Run the full BF16 vs AWQ 4-bit + c=64 overload benchmark on a cloud GPU
+#    (In production, pin vllm/vllm-openai@sha256:... instead of :latest)
 hf jobs uv run --image vllm/vllm-openai:latest --flavor a10g-small \
   -e HF_JOB_FLAVOR=a10g-small -e GPU_HOURLY_USD=1.00 \
   --secrets HF_TOKEN --timeout 30m --name vllm-bf16-vs-awq4-a10g \
@@ -67,27 +71,29 @@ docker compose --profile bf16 up --build
 
 Docker is not installed on the development machine where this repository was authored. The [`Dockerfile`](Dockerfile) and [`docker-compose.yml`](docker-compose.yml) were written to match the verified CLI invocations, **but they have not been built or run locally.**
 
-## Results (Real Cloud GPU Execution)
+## Results (NVIDIA A10G Cloud GPU Execution)
 
 All numbers below come directly from [`bench/results/results.json`](bench/results/results.json) and [`bench/results/traces.jsonl`](bench/results/traces.jsonl) produced by `scripts/run_vllm_gpu_bench.py` on HF Jobs (`6b18f04b6c85904311536696`).
 
-- **Hardware:** `a10g-small` — **NVIDIA A10G**, `23,028 MB` VRAM, driver `620.73.04`, `$1.00/hr` (`$730/mo` 24/7)
-- **Engine:** `vllm/vllm-openai:latest` (**vLLM `0.35.0`**), `--max-model-len 2048 --gpu-memory-utilization 0.90 --no-enable-prefix-caching`
-- **Workload:** 64 deterministic technical prompts (`seed=20261209`, [`bench/dataset/prompts.jsonl`](bench/dataset/prompts.jsonl)), `max_tokens=160`, `temperature=0.2`, SSE streaming with `include_usage=true`
-- **Recorded:** `2026-12-09T06:21:19Z` (472 total real GPU streaming requests across sweeps and overload bursts)
+- **Hardware:** `a10g-small` — **NVIDIA A10G**, `23,028 MB` VRAM (`22.49 GiB`), `600 GB/s` GDDR6 bandwidth, driver `620.73.04`, `$1.00/hr` (`$730/mo` 24/7)
+- **Engine:** `vllm/vllm-openai:latest` (**vLLM `0.35.0`** reported by `vllm --version`; unpinned tag at capture time), `--max-model-len 2048 --gpu-memory-utilization 0.90 --no-enable-prefix-caching`
+- **Workload:** 64 deterministic technical prompts (`seed=20261209`, [`bench/dataset/prompts.jsonl`](bench/dataset/prompts.jsonl), mean `~126` prompt tokens), `max_tokens=160` (all 432 GPU completions hit 160 tokens), `temperature=0.2`, SSE streaming with `include_usage=true`
+- **Recorded:** `2026-12-09T06:21:19Z` (**472 total traces**: `432` A10G vLLM streaming requests across sweeps and bursts + `40` client-side admission-shed `429` records)
 
 ### Model Footprint & PagedAttention KV-Cache Headroom
 
-| Config | Model | Precision / Kernel | Startup (s) | Model Weights (GiB) | Available KV Cache (GiB) | Max KV Tokens | Idle Loaded VRAM (MB) |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `bf16` | `Qwen/Qwen2.5-7B-Instruct` | `bfloat16` / `none` | 186.1 | 14.28 | 4.69 | 82,944 | 19,774 |
-| `awq4` | `Qwen/Qwen2.5-7B-Instruct-AWQ` | `float16` / `awq` | 90.1 | 5.28 | 13.61 | 250,880 | 19,814 |
+| Config | Model | Precision / Kernel | Startup (s)* | Model Weights (GiB) | Available KV Cache (GiB) | Max KV Tokens | Max Full-2k-Ctx Seqs | Idle Loaded VRAM (MB) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bf16` | `Qwen/Qwen2.5-7B-Instruct` | `bfloat16` / `none` | 186.1 | 14.28 | 4.69 | 82,944 | 40 | 19,774 |
+| `awq4` | `Qwen/Qwen2.5-7B-Instruct-AWQ` | `float16` / `awq`† | 90.1 | 5.28 | 13.61 | 250,880 | 122 | 19,814 |
 
-*Note:* Idle loaded VRAM reported by `nvidia-smi` is ~19.8 GB for both configs because vLLM pre-allocates `gpu_memory_utilization=0.90` of total VRAM upfront into PagedAttention blocks. Quantization shifts 9.00 GiB from static model weights into dynamic KV cache capacity (`3.02x` more concurrent KV tokens).
+*\*Startup times for `bf16` (`186.1 s`) and `awq4` (`90.1 s`) include initial Hugging Face Hub weight download; once cached on disk, `awq4_maxseqs16` started in **`64.0 s`**.*
+*†`detected_kernel: "awq"` was captured by substring fallback in `run_vllm_gpu_bench.py:303`; whether vLLM dispatched `awq_marlin` vs. legacy AWQ kernels was not independently logged.*
+*VRAM budget note:* `0.90 × 23,028 MiB = 20.24 GiB`. Idle `nvidia-smi` VRAM (`~19.8 GB` for both configs) reflects **model weights + pre-allocated PagedAttention KV-cache blocks + ~1.3 GiB CUDA context/activations/CUDA graphs**. Moving from BF16 to AWQ 4-bit shifts `9.00 GiB` from static weights into dynamic KV-cache capacity (`40` -> `122` floored full-2,048-token concurrent sequences). Under this short-prompt benchmark (`~286` tokens/req), peak KV usage stayed `≤ 12.4%` with `preemptions_delta = 0`; the `3.02×` headroom is a measured capacity ceiling rather than an observed preemption event.
 
-### Concurrency Sweep (`c = 1, 4, 8, 16, 32` — Real vLLM SSE Streaming)
+### Concurrency Sweep (`c = 1, 4, 8, 16, 32` — vLLM SSE Streaming)
 
-| Config | c | Reqs OK | Output tok/s | Total tok/s | TTFT p50 / p95 (ms) | TPOT p50 / p95 (ms) | E2E p50 / p95 (ms) | Peak VRAM (MB) | Peak KV % | $/1M Out (100% util) |
+| Config | c | Reqs OK | Output tok/s | Total tok/s | TTFT p50 / p95 (ms) | TPOT p50 / p95 (ms)* | E2E p50 / p95 (ms) | Peak VRAM (MB) | Peak KV % | $/1M Out (100% util) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `bf16` | 1 | 12/12 | **30.5** | 54.7 | 47.2 / 63.1 | 32.61 / 32.61 | 5,232.3 / 5,247.9 | 19,828 | 0.4% | $9.0951 |
 | `awq4` | 1 | 12/12 | **93.6** | 167.6 | 40.9 / 49.6 | 10.47 / 10.47 | 1,705.4 / 1,714.0 | 19,866 | 0.1% | $2.9682 |
@@ -100,38 +106,53 @@ All numbers below come directly from [`bench/results/results.json`](bench/result
 | `bf16` | 32 | 32/32 | **792.9** | 1,418.4 | 806.0 / 1,011.6 | 35.09 / 37.67 | 6,383.9 / 6,417.5 | 20,242 | 12.4% | $0.3503 |
 | `awq4` | 32 | 32/32 | **1,675.3** | 2,996.8 | 721.0 / 947.3 | 14.43 / 17.10 | 3,015.0 / 3,022.2 | 20,208 | 4.1% | $0.1658 |
 
+*\*`TPOT p95` is the 95th percentile of per-request mean TPOT (individual `itl_p95_ms` is recorded per trace in `traces.jsonl`). Note also that `awq4 c=16` TTFT p50 (`455.4 ms`) > `bf16` (`389.0 ms`) is a scheduler step-boundary cohort split (`1/5/10` vs `1/9/6` across prefill steps), not a prefill regression — both prefills are compute-bound at ~27 ms per 126-token prompt (~4.6k prompt tok/s).*
+
 ### Deliberately Injected Overload (`c = 64` Saturation Burst)
 
-| Scenario | Server `max-num-seqs` | OK / Shed (429) / Err | Output tok/s | TTFT p50 / p95 / p99 (ms) | E2E p95 (ms) | Peak vLLM Wait Queue | Peak KV % |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `overload_burst_c64_maxseqs64` | 64 | 64 / 0 / 0 | 1,890.5 | 1,100.4 / **1,945.9** / 1,962.6 | 5,370.3 | 30 | 8.2% |
-| `overload_unbounded_queue_c64` (baseline) | 16 | 64 / 0 / 0 | 1,090.2 | 3,812.9 / **7,469.1** / 7,469.4 | 9,333.8 | 48 | 2.0% |
-| `overload_bounded_admission_c64` (gateway) | 16 | 24 / 40 / 0 | 882.9 | 478.5 / **482.6** / 482.9 | 2,354.3 | 0 | 2.0% |
+We first establish the full-headroom baseline (`max-num-seqs = 64`), then compare unbounded queueing vs. bounded admission when `max-num-seqs = 16` is enforced to protect interactive TPOT (`~11.8 ms/tok`):
+
+| Scenario | Server `max-num-seqs` | OK / Shed / Err | Output tok/s | TPOT p50 (ms) | TTFT p50 / p95 / p99 (ms) | E2E p95 (ms) | Peak vLLM Wait Queue | Peak KV % |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `overload_burst_c64_maxseqs64` (TPOT trade-off) | 64 | 64 / 0 / 0 | **1,890.5** | **26.72** | 1,100.4 / **1,945.9** / 1,962.6 | 5,370.3 | 30 | 8.2% |
+| `overload_unbounded_queue_c64` (naive baseline) | 16 | 64 / 0 / 0 | 1,090.2 | 11.78 | 3,812.9 / **7,469.1** / 7,469.4 | 9,333.8 | 48 | 2.0% |
+| `overload_bounded_admission_c64` (in-process cap 24)* | 16 | 24 / 40 / 0 | 882.9 | 11.75 | 478.5 / **482.6** / 482.9 | 2,354.3 | **0** | 2.0% |
+
+*\*Honest measurement disclosure (`scripts/run_vllm_gpu_bench.py:546-585`):*
+1. **In-vLLM service TTFT vs. client-observed TTFT:** `482.6 ms` (`15.5×` below `7,469.1 ms`) measures **in-vLLM service TTFT** because `t_start` was captured inside `stream_one_request()` *after* acquiring `exec_sem(16)`. Wave 1 (16 requests) had true client-observed TTFT `≤ 482.9 ms` (`E2E ≈ 2,354 ms`), while Wave 2 (8 queued requests, idx `16–23`) waited ~`2,350 ms` behind Wave 1 (total wall `4.349 s ≈ 2.354 s + 1.976 s`), giving a **reconstructed client-observed TTFT p95 of `~2.6 s` (`~2.9×` reduction vs `7.47 s`)** and `E2E p95 ≈ 4.3 s`. Setting `max_queue = 0` would bound even client-observed TTFT to Wave 1 (`≤ 483 ms`). Note also that `max-num-seqs = 64` achieved `1,945.9 ms` client TTFT with `64/64` served; the `16+8` gate only beats `max-num-seqs = 64` on TPOT (`11.75` vs `26.72 ms`) and client E2E (`~4.3` vs `5.37 s`) under an assumed `< 15 ms` TPOT SLO (whereas `26.72 ms` = `37 tok/s` still exceeds human reading speed).
+2. **In-process simulation vs. FastAPI gateway:** The GPU benchmark ran the `16` inflight + `8` queue gate in-process inside the harness (recording 40 synthetic `429` dicts with `e2e_ms: 0.5`) rather than traversing the FastAPI HTTP socket. The production FastAPI gateway (`src/vllm_bench/gateway.py` + `src/vllm_bench/admission.py`) enforces the real HTTP `429 + Retry-After` and `X-Queue-Wait-Ms` contract and is verified offline against async ASGI upstreams in [`tests/integration/test_gateway_api.py`](tests/integration/test_gateway_api.py).
+3. **Survivor bias & shed rate:** `40/64` (`62.5%`) of the burst was shed (`3,840` completion tokens served vs. `10,240`). Latency improvements apply to admitted requests; shed callers receive fast rejection so they can retry against another replica or back off (in production, set `Retry-After` ≥ one wave duration, i.e., `3 s` rather than `1 s`).
 
 ### Self-Hosted vLLM vs. Hosted API Break-Even (`$1.00/hr` A10G)
 
-Calculated from steady-state `c = 32` peak throughput (`BF16 = 792.9` output tok/s, `AWQ4 = 1,675.3` output tok/s):
+Calculated from SLO-bounded `c = 32` throughput (`BF16 = 792.9` output / `1,418.4` total tok/s; `AWQ4 = 1,675.3` output / `2,996.8` total tok/s; note that `c = 64 maxseqs64` reached `1,890.5` output tok/s = `$0.1469/1M out` / `u* = 73.5%`, but at `26.72 ms` TPOT):
 
-| Sustained GPU Util | BF16 Eff. tok/s | AWQ4 Eff. tok/s | BF16 $/1M Out | AWQ4 $/1M Out | HF Router 7B ($/1M Out) | Bedrock Llama 8B ($/1M Out) | Bedrock Claude 3 Haiku ($/1M Out) |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10% | 79.3 | 167.5 | $3.5032 | **$1.6581** | $0.20 | $0.22 | $1.25 |
-| 30% | 237.9 | 502.6 | $1.1677 | **$0.5527** | $0.20 | $0.22 | $1.25 |
-| 60% | 475.8 | 1,005.2 | $0.5839 | **$0.2764** | $0.20 | $0.22 | $1.25 |
-| 90% | 713.6 | 1,507.7 | $0.3892 | **$0.1842** | $0.20 | $0.22 | $1.25 |
-| 100% | 792.9 | 1,675.3 | $0.3503 | **$0.1658** | $0.20 | $0.22 | $1.25 |
+| Sustained GPU Util | BF16 Eff. Out tok/s | AWQ4 Eff. Out tok/s | BF16 $/1M Out | AWQ4 $/1M Out | AWQ4 $/1M Total (Blended) | HF Router 7B ($/1M Out) | Bedrock Llama 8B ($/1M Out) | Bedrock Claude 3 Haiku* ($/1M Out) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10% | 79.3 | 167.5 | $3.5032 | **$1.6581** | $0.9270 | $0.20 | $0.22 | $1.25 |
+| 30% | 237.9 | 502.6 | $1.1677 | **$0.5527** | $0.3090 | $0.20 | $0.22 | $1.25 |
+| 60% | 475.8 | 1,005.2 | $0.5839 | **$0.2764** | $0.1545 | $0.20 | $0.22 | $1.25 |
+| 90% | 713.6 | 1,507.7 | $0.3892 | **$0.1842** | $0.1030 | $0.20 | $0.22 | $1.25 |
+| 100% | 792.9 | 1,675.3 | $0.3503 | **$0.1658** | $0.0927 | $0.20 | $0.22 | $1.25 |
 
-**Exact analytical break-even utilization (`u*`) on `$1.00/hr` A10G:**
-- vs. **HF Router (`$0.20/1M out`):** AWQ 4-bit breaks even at **`82.9%`** sustained utilization; BF16 requires `175.2%` (impossible on one GPU).
-- vs. **Amazon Bedrock Llama 3.1 8B (`$0.22/1M out`):** AWQ 4-bit breaks even at **`75.4%`**; BF16 requires `159.2%`.
-- vs. **Amazon Bedrock Claude 3 Haiku (`$1.25/1M out`):** AWQ 4-bit breaks even at **`13.3%`**; BF16 breaks even at **`28.0%`**.
+*\*Bedrock Claude 3 Haiku (`$1.25/1M out`) is a proprietary-tier pricing reference, not a quality-equivalent comparator for a 4-bit 7B model.*
 
-## Engineering Trade-Offs
+**Exact analytical break-even utilization (`u*`) on a single `$1.00/hr` A10G:**
+- **Output-only vs. HF Router (`$0.20/1M out`):** AWQ 4-bit breaks even at **`82.9%`** sustained utilization; BF16 requires `175.2%` (impossible on one GPU).
+- **Output-only vs. Amazon Bedrock Llama 3.1 8B (`$0.22/1M out`):** AWQ 4-bit breaks even at **`75.4%`**; BF16 requires `159.2%`.
+- **Blended input+output vs. flat `$0.20–$0.22/1M` API:** Hosted APIs also bill prompt tokens. Amortizing `$1.00/hr` over all `2,996.8` total tok/s (`$0.0927/1M total` at this `126:160` prompt:output mix) lowers single-GPU AWQ 4-bit break-even to **`46.3%`** vs. `$0.20/1M` and **`42.1%`** vs. `$0.22/1M` (BF16: `89.0%` vs. `$0.22/1M`).
+- **Production HA reality check (`N+1` replicas):** Running a redundant second A10G for failover on an `N = 1` service (`(N+1)/N = 2×`, shrinking as fleet size `N` grows) doubles effective hourly cost (`$2.00/hr`), pushing single-service AWQ 4-bit break-even to **`165.8%`** (output-only vs. `$0.20`) or **`84.3%`** (blended vs. `$0.22`), before accounting for diurnal troughs, `64–90 s` cold-start autoscaling lag, load balancers, or observability. Conversely, Spot (`~$0.55/hr`) or 1-yr Reserved (`~$0.70/hr`) A10G pricing shifts break-even down proportionally.
 
-1. **Quantization speedup narrows as batch size grows (memory-bound -> compute-bound shift):** At `c = 1`, AWQ 4-bit is `3.07x` faster than BF16 because each decode iteration streams weights from 600 GB/s GDDR6 once per token. By `c = 32`, weight reads are amortized across 32 sequences and dequantization + GEMM compute takes a larger share, compressing the speedup to `2.11x`.
-2. **AWQ 4-bit quality vs. headroom:** Group-128 AWQ preserves salient activation channels with minimal perplexity loss on 7B instruct models, but highly sensitive math/code extraction tasks should still run task-level golden evals before replacing BF16.
-3. **Shedding (`HTTP 429`) vs. queueing under overload:** Letting vLLM queue all 64 burst arrivals achieved higher aggregate throughput (`1,090.2` vs `882.9` tok/s) because the GPU stayed 100% fed across 4 waves, but forced a `7.47 s` TTFT p95 tail that violates interactive SLAs. Bounded admission trades ~19% burst throughput for a `15.5x` TTFT p95 reduction (`482.6 ms`) and predictable client backoff via `Retry-After`.
-4. **Why self-hosting fails at low utilization:** Fixed hourly GPU rent dominates below 30% utilization (`$1.66/1M out` at 10% util on AWQ4). Unless your workload sustains >75–85% steady utilization (or requires VPC/data-residency isolation or custom fine-tuned weights), pay-per-token open-model APIs are cheaper than dedicated single-GPU serving.
-5. **Prefix caching disabled during measurement:** `--no-enable-prefix-caching` and 64 unique prompt prefixes intentionally force full prefill compute on every request so TTFT measurements are not artificially flattered by repeated prefix hits. Production multi-turn chat workloads with shared system prompts should enable `--enable-prefix-caching`.
+## Engineering Trade-Offs & Methodology Limits
+
+1. **Quantization speedup narrows with batch size (`3.07×` -> `2.11×`):** At `c = 1`, decode is strictly memory-bandwidth bound on the A10G's `600 GB/s` GDDR6. Subtracting the FP16 input embedding table (`~1.09 GB`, indexed per token rather than streamed across all rows) leaves streamed weights of `~14.24 GB` (BF16) vs. `~4.58 GB` (AWQ4) — a **`3.11×`** streamed-byte ratio that directly explains the **`3.07×`** `c = 1` speedup (`30.5` -> `93.6` tok/s), with both configs running at **`~72%`** effective GDDR6 bandwidth efficiency. By `c = 32`, weight reads amortize across 32 sequences and dequantization + GEMM compute takes a larger share, compressing speedup to `2.11×`.
+2. **AWQ 4-bit quality was NOT evaluated in this run:** This benchmark measures throughput, latency, and VRAM only—no perplexity, MMLU, GSM8K, or HumanEval delta was measured on `Qwen2.5-7B-Instruct-AWQ`. Before replacing BF16 in production (especially for structured JSON extraction, code, or multi-step reasoning), run paired task-level golden evals with confidence intervals.
+3. **Two-knob overload control (`max-num-seqs` vs. admission cap):** Raising `max-num-seqs` to `64` serves `64/64` requests at `1,890.5` tok/s (`1,945.9 ms` TTFT p95) without shedding, but slows per-user decode TPOT `2.27×` (`11.75` -> `26.72 ms`). If an interactive product enforces a `< 15 ms` TPOT SLO, `max-num-seqs` must stay capped (~`16–32`) and an admission controller must bound waiting depth (`max_queue = 0` for strict TTFT caps, or a small queue with wave-scaled `Retry-After`).
+4. **Workload & statistical scope limits:**
+   - **Synchronous waves, not Poisson steady state:** All 432 GPU completions hit `max_tokens = 160` and started simultaneously (`c = 32` ran as one `3.06 s` wave of 32 requests), approximating static-batching cohorts rather than open-loop Poisson arrivals with variable lengths.
+   - **Short prompts (`~126` tokens):** Decode dominates here; longer-context RAG workloads (up to the configured `--max-model-len 2048` ceiling, or `4k–16k` with larger `max-model-len`) would be prefill-dominated at `~4.6k prompt tok/s` and would actively stress the `82.9k` vs `250.9k` KV-cache ceilings.
+   - **Thin sample sizes for tail percentiles:** With `n = 12` (`c = 1`) and `n = 32` (`c = 4..32`), `p99` equals the sample maximum; telemetry polled at `500 ms` captured only `6` samples during the `3.06 s` `c = 32` wave.
+5. **Prefix caching disabled during measurement:** `--no-enable-prefix-caching` and 64 unique prompts intentionally force full prefill compute on every request so TTFT is not flattered by prefix hits. Production multi-turn chat workloads with shared system prompts should enable `--enable-prefix-caching`.
 
 ## Repository Layout
 
@@ -144,6 +165,7 @@ self-hosted-vllm-benchmark/
   doc/
     system_design.md
     api.md
+    fable52_review.md
     make_architecture.py
     excal.py
     architecture.excalidraw
@@ -160,19 +182,23 @@ self-hosted-vllm-benchmark/
     baseline/
       naive_proxy.py    # Unbounded pass-through baseline proxy
   scripts/
-    run_vllm_gpu_bench.py   # Real cloud GPU benchmark runner (HF Jobs)
+    run_vllm_gpu_bench.py   # Cloud GPU benchmark runner (HF Jobs)
     pull_hf_results.py      # Syncs HF Hub dataset artifacts locally
     gen_dataset.py          # Generates bench/dataset/prompts.jsonl
     render_report.py        # Renders markdown tables from results.json
   bench/
     dataset/prompts.jsonl
-    results/results.json    # Real A10G vLLM benchmark results
-    results/traces.jsonl    # 472 real request-level SSE traces
+    results/results.json    # NVIDIA A10G vLLM benchmark results
+    results/traces.jsonl    # 472 recorded request traces (432 GPU + 40 shed)
   ui/
-    index.html
+    index.html              # Static CloudFront + FastAPI Editorial Blueprint UI
     styles.css
     app.js
+    architecture.svg        # Bundled relative-path Excalidraw diagram
     data/
+      results.json
+      traces.json
+      traces_sample.json
   tests/
     unit/
     integration/

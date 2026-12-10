@@ -30,6 +30,7 @@ def main() -> None:
     results_dest = repo_root / "bench" / "results" / "results.json"
     traces_dest = repo_root / "bench" / "results" / "traces.jsonl"
     ui_results_dest = repo_root / "ui" / "data" / "results.json"
+    ui_traces_dest = repo_root / "ui" / "data" / "traces.json"
     ui_traces_sample = repo_root / "ui" / "data" / "traces_sample.json"
 
     download_file(f"{base}/vllm_benchmark_results.json", results_dest, token)
@@ -39,10 +40,12 @@ def main() -> None:
     ui_results_dest.parent.mkdir(parents=True, exist_ok=True)
     ui_results_dest.write_bytes(results_dest.read_bytes())
 
-    # Build a compact stratified trace sample for static UI inspection
+    # Build a compact trace ledger for static UI inspection
     all_traces = [json.loads(line) for line in traces_dest.read_text(encoding="utf-8").splitlines() if line.strip()]
-    ui_traces_sample.write_text(json.dumps(all_traces, indent=2), encoding="utf-8")
-    print(f"Synced {len(all_traces)} traces -> {ui_traces_sample}")
+    serialized = json.dumps(all_traces, indent=2)
+    ui_traces_dest.write_text(serialized, encoding="utf-8")
+    ui_traces_sample.write_text(serialized, encoding="utf-8")
+    print(f"Synced {len(all_traces)} traces -> {ui_traces_dest} & {ui_traces_sample}")
 
 
 if __name__ == "__main__":
