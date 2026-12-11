@@ -32,6 +32,7 @@
   function refreshThemeCache() {
     const cs = getComputedStyle(document.documentElement);
     const g = (k) => cs.getPropertyValue(k).trim();
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
     themeCache = {
       ink: g("--ink"),
       muted: g("--ink-muted"),
@@ -46,6 +47,7 @@
       amberSoft: g("--amber-soft"),
       fail: g("--fail"),
       failSoft: g("--fail-soft"),
+      onFill: isDark ? "#0F172A" : "#FFFFFF",
     };
   }
 
@@ -64,7 +66,7 @@
       const r = await fetch(staticPath);
       if (r.ok) return await r.json();
     } catch (_) {
-      // Fall through to optional API fallback
+      // Fall through to optional API endpoint when served via FastAPI
     }
     if (apiFallback) {
       const r2 = await fetch(apiFallback);
@@ -74,7 +76,7 @@
   }
 
   /* =========================================================
-     1. ANIMATED KPI COUNT-UP
+     1. KPI COUNT-UP ANIMATION
      ========================================================= */
   function animateKpis() {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -104,16 +106,20 @@
   }
 
   /* =========================================================
-     2. INTERACTIVE ANIMATED SVG: INSIDE THE NVIDIA A10G
+     2. ANIMATED SVG: GPU MEMORY & SCHEDULER
      ========================================================= */
   function buildFlowQuantSvg(t) {
-    const { ink, muted, card, subtle, border, indigo, indigoSoft, pass, passSoft, amber } = theme();
+    const { ink, muted, card, subtle, border, indigo, indigoSoft, pass, passSoft, amber, onFill } = theme();
 
     const bf = state.results?.servers?.bf16 || { model_weights_gib: 14.28, kv_cache_gib: 4.69, kv_cache_tokens: 82944 };
     const awq = state.results?.servers?.awq4 || { model_weights_gib: 5.28, kv_cache_gib: 13.61, kv_cache_tokens: 250880 };
+    const bfSweep32 = (state.results?.sweeps?.bf16 || []).find((r) => r.concurrency === 32);
+    const awqSweep32 = (state.results?.sweeps?.awq4 || []).find((r) => r.concurrency === 32);
+    const bfPeakKvPct = Number(bfSweep32?.telemetry?.peak_kv_cache_pct ?? 12.36);
+    const awqPeakKvPct = Number(awqSweep32?.telemetry?.peak_kv_cache_pct ?? 4.08);
     const budgetGib = 20.24; // 0.90 * 23,028 MiB
 
-    // Skip entry easing when paused / reduced-motion so static frames render at exact 100% scale
+    // Render full bar widths immediately when paused or with reduced motion
     const fillEase = state.flowPlaying ? Math.min(1, 0.35 + 0.65 * Math.min(t / 1.0, 1)) : 1;
     const barX = 338;
     const barW = 430;
@@ -127,7 +133,7 @@
     const awqKvW = scale(awq.kv_cache_gib);
     const awqOvW = scale(budgetGib - awq.model_weights_gib - awq.kv_cache_gib);
 
-    // Animated incoming request packets (left -> scheduler)
+    // Incoming request packets (left -> GPU lanes)
     let reqPackets = "";
     for (let i = 0; i < 4; i++) {
       const phase = ((t * 0.65) + i * 0.25) % 1;
@@ -136,7 +142,7 @@
       reqPackets += `<circle cx="${(px + 6).toFixed(1)}" cy="285" r="5.5" fill="${pass}" stroke="${border}" stroke-width="1.5" />`;
     }
 
-    // Animated PagedAttention KV block tiles inside KV segment
+    // PagedAttention KV block tiles sized to peak_kv_cache_pct from results.json
     const renderKvBlocks = (startX, widthPx, y, activeFrac, fillColor, isAwq) => {
       const tileW = 11;
       const gap = 3;
@@ -146,111 +152,116 @@
       for (let i = 0; i < count; i++) {
         const bx = startX + 6 + i * (tileW + gap);
         const isActive = i < activeCount;
-        const pulse = isActive ? 0.72 + 0.28 * Math.sin(t * (isAwq ? 6.0 : 2.8) + i * 0.9) : 0.22;
+        const pulse = isActive ? 0.72 + 0.28 * Math.sin(t * (isAwq ? 5.2 : 2.8) + i * 0.9) : 0.22;
         blocks += `<rect x="${bx.toFixed(1)}" y="${y}" width="${tileW}" height="14" fill="${fillColor}" opacity="${pulse.toFixed(2)}" stroke="${border}" stroke-width="1" />`;
       }
       return blocks;
     };
 
-    // Animated token output streams: AWQ4 moves 2.11x faster than BF16!
+    // Equal marker counts on both streams so visual flux matches the 2.11x velocity ratio
     const streamX0 = 804;
     const streamLen = 280;
+    const markerCount = 6;
     let bfTokens = "";
-    for (let i = 0; i < 5; i++) {
-      const ph = ((t * 0.42) + i * 0.2) % 1;
-      const x = streamX0 + ph * streamLen;
-      bfTokens += `<rect x="${x.toFixed(1)}" y="114" width="11" height="11" fill="${indigo}" stroke="${border}" stroke-width="1.5" />`;
-    }
     let awqTokens = "";
-    for (let i = 0; i < 9; i++) {
-      const ph = ((t * 0.42 * 2.113) + i * (1 / 9)) % 1;
-      const x = streamX0 + ph * streamLen;
-      awqTokens += `<circle cx="${(x + 5).toFixed(1)}" cy="285" r="5.5" fill="${pass}" stroke="${border}" stroke-width="1.5" />`;
+    for (let i = 0; i < markerCount; i++) {
+      const phBf = ((t * 0.38) + i / markerCount) % 1;
+      const xBf = streamX0 + phBf * streamLen;
+      bfTokens += `<rect x="${xBf.toFixed(1)}" y="114" width="11" height="11" fill="${indigo}" stroke="${border}" stroke-width="1.5" />`;
+
+      const phAwq = ((t * 0.38 * 2.113) + i / markerCount) % 1;
+      const xAwq = streamX0 + phAwq * streamLen;
+      awqTokens += `<circle cx="${(xAwq + 5).toFixed(1)}" cy="285" r="5.5" fill="${pass}" stroke="${border}" stroke-width="1.5" />`;
     }
 
-    // Live ticking simulated token counters scaled to real tok/s (mod 12s window)
-    const simSec = state.flowPlaying ? (t % 12) : 6;
+    // Rate-derived token counter over a 12 s loop window (preserves value on pause)
+    const simSec = t > 0 ? (t % 12) : 6.0;
     const bfCount = Math.floor(simSec * 792.9);
     const awqCount = Math.floor(simSec * 1675.3);
 
     return `
-      <svg viewBox="0 0 1120 420" role="img" aria-labelledby="flow-quant-title">
+      <svg viewBox="0 0 1120 426" role="img" aria-labelledby="flow-quant-title">
         <title id="flow-quant-title">Animated NVIDIA A10G BF16 versus AWQ 4-bit VRAM partitioning and c=32 decode speed comparison</title>
 
         <!-- Header Ribbon -->
         <rect x="14" y="12" width="1092" height="36" fill="${subtle}" stroke="${border}" stroke-width="2" />
-        <text x="28" y="35" fill="${ink}" font-family="Martian Mono, monospace" font-size="12" font-weight="700">INSIDE NVIDIA A10G (23,028 MB · 600 GB/s GDDR6) · c = 32 CONCURRENT SSE STREAMS</text>
-        <text x="1092" y="35" text-anchor="end" fill="${indigo}" font-family="Martian Mono, monospace" font-size="11.5" font-weight="700">0.90 BUDGET = 20.24 GiB · ZERO PREFIX CACHING</text>
+        <text x="28" y="35" fill="${ink}" font-family="Martian Mono, monospace" font-size="11.5" font-weight="700">NVIDIA A10G (23,028 MiB · 600 GB/s GDDR6) · c = 32 CONCURRENT SSE STREAMS</text>
+        <text x="1092" y="35" text-anchor="end" fill="${indigo}" font-family="Martian Mono, monospace" font-size="11" font-weight="700">0.90 BUDGET = 20.24 GiB · prefix caching off</text>
 
         <!-- LEFT: Incoming SSE Loadgen Box -->
-        <rect x="18" y="76" width="128" height="278" fill="${card}" stroke="${border}" stroke-width="2" />
-        <rect x="18" y="76" width="128" height="26" fill="${ink}" />
-        <text x="82" y="93" text-anchor="middle" fill="${card}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">SSE CLIENTS</text>
-        <text x="82" y="138" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="18" font-weight="700">c = 32</text>
-        <text x="82" y="158" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="10">parallel streams</text>
-        <line x1="34" y1="178" x2="130" y2="178" stroke="${border}" stroke-dasharray="4,3" />
-        <text x="82" y="204" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">~126 in tok</text>
-        <text x="82" y="222" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">160 out tok</text>
+        <rect x="18" y="72" width="128" height="296" fill="${card}" stroke="${border}" stroke-width="2" />
+        <rect x="18" y="72" width="128" height="26" fill="${ink}" />
+        <text x="82" y="89" text-anchor="middle" fill="${card}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">SSE CLIENTS</text>
+        <text x="82" y="136" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="18" font-weight="700">c = 32</text>
+        <text x="82" y="156" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="10">parallel streams</text>
+        <line x1="34" y1="176" x2="130" y2="176" stroke="${border}" stroke-dasharray="4,3" />
+        <text x="82" y="202" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">~126 in tok</text>
+        <text x="82" y="220" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">160 out tok</text>
         <text x="82" y="246" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.5">seed 20261209</text>
-        <text x="82" y="264" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.5">prefill ~4.6k/s</text>
-        <rect x="30" y="294" width="104" height="44" fill="${subtle}" stroke="${border}" stroke-width="1.5" />
-        <text x="82" y="313" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="9.5" font-weight="700">Continuous</text>
-        <text x="82" y="328" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="9.5" font-weight="700">Batching vLLM</text>
+        <text x="82" y="264" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.2">max_model_len</text>
+        <text x="82" y="278" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="9.5" font-weight="700">2,048 tok</text>
+        <line x1="34" y1="296" x2="130" y2="296" stroke="${border}" stroke-dasharray="4,3" />
+        <text x="82" y="318" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="9">prefill rate</text>
+        <text x="82" y="334" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="9.5" font-weight="700">~4.6k tok/s</text>
+        <text x="82" y="350" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="8.8">(compute-bound)</text>
 
-        <!-- Pipes from clients to GPU lanes -->
+        <!-- Pipes from clients to GPU continuous-batching scheduler -->
         <line x1="146" y1="119" x2="322" y2="119" stroke="${border}" stroke-width="2" stroke-dasharray="5,4" />
         <line x1="146" y1="285" x2="322" y2="285" stroke="${border}" stroke-width="2" />
         ${reqPackets}
+        <rect x="166" y="180" width="136" height="44" fill="${subtle}" stroke="${border}" stroke-width="1.5" />
+        <text x="234" y="199" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="9.2" font-weight="700">vLLM Scheduler</text>
+        <text x="234" y="214" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="8.5">continuous batching</text>
 
         <!-- TOP GPU LANE: BF16 BASELINE -->
         <rect x="322" y="66" width="462" height="148" fill="${card}" stroke="${border}" stroke-width="2" />
         <rect x="322" y="66" width="462" height="28" fill="${indigoSoft}" stroke="${border}" stroke-width="2" />
-        <text x="336" y="85" fill="${indigo}" font-family="Martian Mono, monospace" font-size="11.5" font-weight="700">CONFIG A · BF16 UNQUANTIZED (Qwen2.5-7B-Instruct)</text>
-        <text x="772" y="85" text-anchor="end" fill="${ink}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">78% BW @ c=1</text>
+        <text x="336" y="85" fill="${indigo}" font-family="Martian Mono, monospace" font-size="11.2" font-weight="700">CONFIG A · BF16</text>
+        <text x="772" y="85" text-anchor="end" fill="${ink}" font-family="Martian Mono, monospace" font-size="10.2" font-weight="700">~72% BW @ c=1</text>
 
         <!-- BF16 VRAM Bar -->
-        <text x="338" y="112" fill="${muted}" font-family="Martian Mono, monospace" font-size="10">VRAM Partition (20.24 GiB budget · 19,774 MB idle nvidia-smi):</text>
+        <text x="338" y="112" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.8">VRAM Partition (20.24 GiB budget · 19,774 MiB allocated at idle):</text>
         <rect x="${barX}" y="119" width="${barW}" height="38" fill="${subtle}" stroke="${border}" stroke-width="2" />
         <rect x="${barX}" y="119" width="${bfWtW.toFixed(1)}" height="38" fill="${indigo}" stroke="${border}" stroke-width="1.5" />
         <rect x="${(barX + bfWtW).toFixed(1)}" y="119" width="${bfKvW.toFixed(1)}" height="38" fill="${indigoSoft}" stroke="${border}" stroke-width="1.5" />
         <rect x="${(barX + bfWtW + bfKvW).toFixed(1)}" y="119" width="${bfOvW.toFixed(1)}" height="38" fill="${amber}" opacity="0.55" stroke="${border}" stroke-width="1" />
-        <text x="${barX + 10}" y="142" fill="#FFFFFF" font-family="Martian Mono, monospace" font-size="11" font-weight="700">14.28 GiB Weights (70.6%)</text>
+        <text x="${barX + 10}" y="142" fill="${onFill}" font-family="Martian Mono, monospace" font-size="10.8" font-weight="700">14.28 GiB Weights (70.6%)</text>
         <text x="${(barX + bfWtW + 6).toFixed(1)}" y="135" fill="${indigo}" font-family="Martian Mono, monospace" font-size="9.5" font-weight="700">4.69 GiB</text>
         <text x="${(barX + bfWtW + 6).toFixed(1)}" y="149" fill="${indigo}" font-family="Martian Mono, monospace" font-size="9">KV Pool</text>
 
         <!-- BF16 PagedAttention KV Block Grid -->
-        <text x="338" y="176" fill="${ink}" font-family="Martian Mono, monospace" font-size="10" font-weight="700">PagedAttention KV Blocks: 82,944 tok (40 full-2k seqs) · Peak used: 12.4%</text>
-        ${renderKvBlocks(barX, bfKvW, 184, 0.16, indigo, false)}
+        <text x="338" y="176" fill="${ink}" font-family="Martian Mono, monospace" font-size="9.8" font-weight="700">KV Pool: 82,944 tok (40 full-2k seqs) · Peak used: ${bfPeakKvPct.toFixed(1)}%</text>
+        ${renderKvBlocks(barX, bfKvW, 184, bfPeakKvPct / 100, indigo, false)}
         <text x="${(barX + bfKvW + 14).toFixed(1)}" y="195" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.5">CUDA/graphs: ~1.27 GiB</text>
 
         <!-- BOTTOM GPU LANE: AWQ 4-BIT -->
         <rect x="322" y="226" width="462" height="148" fill="${card}" stroke="${border}" stroke-width="2" />
         <rect x="322" y="226" width="462" height="28" fill="${passSoft}" stroke="${border}" stroke-width="2" />
-        <text x="336" y="245" fill="${pass}" font-family="Martian Mono, monospace" font-size="11.5" font-weight="700">CONFIG B · AWQ 4-BIT (Qwen2.5-7B-Instruct-AWQ)</text>
-        <text x="772" y="245" text-anchor="end" fill="${pass}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">-63.0% WTS · 3.02× KV</text>
+        <text x="336" y="245" fill="${pass}" font-family="Martian Mono, monospace" font-size="11.2" font-weight="700">CONFIG B · AWQ 4-BIT</text>
+        <text x="772" y="245" text-anchor="end" fill="${pass}" font-family="Martian Mono, monospace" font-size="10.2" font-weight="700">-63.0% WTS · 3.02× KV TOK</text>
 
         <!-- AWQ VRAM Bar -->
-        <text x="338" y="272" fill="${muted}" font-family="Martian Mono, monospace" font-size="10">Reclaims 9.00 GiB from weights directly into PagedAttention KV pool:</text>
+        <text x="338" y="272" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.8">Weights shrink 9.00 GiB; KV pool grows 8.92 GiB (CUDA ~1.35 GiB):</text>
         <rect x="${barX}" y="279" width="${barW}" height="38" fill="${subtle}" stroke="${border}" stroke-width="2" />
         <rect x="${barX}" y="279" width="${awqWtW.toFixed(1)}" height="38" fill="${pass}" stroke="${border}" stroke-width="1.5" />
         <rect x="${(barX + awqWtW).toFixed(1)}" y="279" width="${awqKvW.toFixed(1)}" height="38" fill="${passSoft}" stroke="${border}" stroke-width="1.5" />
         <rect x="${(barX + awqWtW + awqKvW).toFixed(1)}" y="279" width="${awqOvW.toFixed(1)}" height="38" fill="${amber}" opacity="0.55" stroke="${border}" stroke-width="1" />
-        <text x="${barX + 8}" y="302" fill="#FFFFFF" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">5.28 GiB</text>
-        <text x="${(barX + awqWtW + 10).toFixed(1)}" y="302" fill="${pass}" font-family="Martian Mono, monospace" font-size="11" font-weight="700">13.61 GiB PagedAttention KV (250,880 tok)</text>
+        <text x="${barX + 8}" y="302" fill="${onFill}" font-family="Martian Mono, monospace" font-size="10.2" font-weight="700">5.28 GiB</text>
+        <text x="${(barX + awqWtW + 10).toFixed(1)}" y="302" fill="${pass}" font-family="Martian Mono, monospace" font-size="10.4" font-weight="700">13.61 GiB KV (250,880 tok)</text>
 
         <!-- AWQ PagedAttention KV Block Grid -->
-        <text x="338" y="336" fill="${ink}" font-family="Martian Mono, monospace" font-size="10" font-weight="700">PagedAttention KV Blocks: 122 full-2k seqs (3.02× BF16) · Peak used: 4.1%</text>
-        ${renderKvBlocks(barX, awqKvW, 344, 0.08, pass, true)}
+        <text x="338" y="336" fill="${ink}" font-family="Martian Mono, monospace" font-size="9.8" font-weight="700">KV Pool: 122 full-2k seqs (3.02× KV tokens) · Peak used: ${awqPeakKvPct.toFixed(1)}%</text>
+        ${renderKvBlocks(barX, awqKvW, 344, awqPeakKvPct / 100, pass, true)}
 
-        <!-- RIGHT: Live Token Output Streams -->
+        <!-- RIGHT: Output Token Streams -->
         <rect x="798" y="66" width="308" height="148" fill="${card}" stroke="${border}" stroke-width="2" />
         <text x="812" y="88" fill="${indigo}" font-family="Martian Mono, monospace" font-size="11" font-weight="700">BF16 DECODE STREAM (1.0×)</text>
         <line x1="804" y1="119" x2="1090" y2="119" stroke="${border}" stroke-width="2" stroke-dasharray="4,4" />
         ${bfTokens}
         <text x="812" y="154" fill="${ink}" font-family="Martian Mono, monospace" font-size="17" font-weight="700">792.9 tok/s</text>
         <text x="1092" y="154" text-anchor="end" fill="${muted}" font-family="Martian Mono, monospace" font-size="10.5">TPOT 35.09 ms</text>
-        <text x="812" y="176" fill="${muted}" font-family="Martian Mono, monospace" font-size="10">Cost @ 100% util: $0.3503 / 1M out</text>
-        <text x="812" y="198" fill="${indigo}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">Live window: ${bfCount.toLocaleString()} tok emitted</text>
+        <text x="812" y="176" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.8">100% util: $0.3503 / 1M out</text>
+        <text x="812" y="198" fill="${indigo}" font-family="Martian Mono, monospace" font-size="9.6" font-weight="700">At rate: ${bfCount.toLocaleString()} tok in ${simSec.toFixed(1)}s</text>
 
         <rect x="798" y="226" width="308" height="148" fill="${card}" stroke="${border}" stroke-width="2" />
         <text x="812" y="248" fill="${pass}" font-family="Martian Mono, monospace" font-size="11" font-weight="700">AWQ 4-BIT STREAM (2.11× FASTER)</text>
@@ -258,21 +269,21 @@
         ${awqTokens}
         <text x="812" y="316" fill="${pass}" font-family="Martian Mono, monospace" font-size="17" font-weight="700">1,675.3 tok/s</text>
         <text x="1092" y="316" text-anchor="end" fill="${muted}" font-family="Martian Mono, monospace" font-size="10.5">TPOT 14.43 ms</text>
-        <text x="812" y="338" fill="${ink}" font-family="Martian Mono, monospace" font-size="10" font-weight="700">Cost @ 100% util: $0.1658 / 1M out (-52.7%)</text>
-        <text x="812" y="360" fill="${pass}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">Live window: ${awqCount.toLocaleString()} tok emitted</text>
+        <text x="812" y="338" fill="${ink}" font-family="Martian Mono, monospace" font-size="9.8" font-weight="700">100% util: $0.1658 / 1M (-52.7%)</text>
+        <text x="812" y="360" fill="${pass}" font-family="Martian Mono, monospace" font-size="9.6" font-weight="700">At rate: ${awqCount.toLocaleString()} tok in ${simSec.toFixed(1)}s</text>
 
         <!-- Bottom Legend Footnote -->
-        <rect x="18" y="384" width="1088" height="26" fill="${subtle}" stroke="${border}" stroke-width="1.5" />
-        <text x="30" y="401" fill="${muted}" font-family="Martian Mono, monospace" font-size="10">
-          c=1 decode speedup is 3.07× (30.5 → 93.6 tok/s, memory-bound); at c=32 weight reads amortize across 32 seqs, compressing speedup to 2.11×. Preemptions = 0 in all runs.
+        <rect x="18" y="384" width="1088" height="32" fill="${subtle}" stroke="${border}" stroke-width="1.5" />
+        <text x="30" y="404" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.5">
+          Short prompts (~286 tok/seq) peaked at 12.4% / 4.1% KV (0 preemptions); 3.02× KV headroom applies at long context or &gt;40 seqs.
         </text>
       </svg>`;
   }
 
   function buildFlowOverloadSvg(t) {
-    const { ink, muted, card, subtle, border, pass, passSoft, amber, amberSoft, fail, failSoft, indigo } = theme();
+    const { ink, muted, card, subtle, border, pass, passSoft, amber, amberSoft, fail, failSoft, indigo, onFill } = theme();
 
-    // Pulsing 48 queued blocks in top lane (naive unbounded)
+    // 48 waiting slots in vLLM internal queue (top lane)
     let waitBlocks = "";
     for (let i = 0; i < 48; i++) {
       const col = i % 12;
@@ -283,21 +294,21 @@
       waitBlocks += `<rect x="${bx}" y="${by}" width="10" height="10" fill="${fail}" opacity="${alpha.toFixed(2)}" stroke="${border}" stroke-width="0.9" />`;
     }
 
-    // 16 active GPU blocks (top and bottom)
-    const renderActive16 = (x0, y0, color) => {
+    // 16 active GPU slots (configurable row pitch so tiles fit cleanly inside both lanes)
+    const renderActive16 = (x0, y0, color, rowPitch = 14) => {
       let s = "";
       for (let i = 0; i < 16; i++) {
         const col = i % 4;
         const row = Math.floor(i / 4);
         const bx = x0 + col * 16;
-        const by = y0 + row * 14;
+        const by = y0 + row * rowPitch;
         const a = 0.72 + 0.28 * Math.sin(t * 5.0 + i * 0.5);
-        s += `<rect x="${bx}" y="${by}" width="12" height="10" fill="${color}" opacity="${a.toFixed(2)}" stroke="${border}" stroke-width="1" />`;
+        s += `<rect x="${bx}" y="${by}" width="12" height="9" fill="${color}" opacity="${a.toFixed(2)}" stroke="${border}" stroke-width="1" />`;
       }
       return s;
     };
 
-    // 8 bounded queue blocks (bottom lane)
+    // 8 bounded queue slots (bottom lane)
     let boundedQ = "";
     for (let i = 0; i < 8; i++) {
       const col = i % 4;
@@ -308,7 +319,7 @@
       boundedQ += `<rect x="${bx}" y="${by}" width="11" height="11" fill="${amber}" opacity="${a.toFixed(2)}" stroke="${border}" stroke-width="1" />`;
     }
 
-    // Animated burst packets on top lane (all 64 slammed into vLLM)
+    // Incoming burst packets (top lane: all 64 forwarded)
     let topPackets = "";
     for (let i = 0; i < 6; i++) {
       const ph = ((t * 0.75) + i / 6) % 1;
@@ -316,7 +327,7 @@
       topPackets += `<rect x="${x.toFixed(1)}" y="128" width="10" height="10" fill="${fail}" stroke="${border}" stroke-width="1.3" />`;
     }
 
-    // Animated burst packets on bottom lane: admitted (green) vs deflected 429 (red)
+    // Incoming burst packets (bottom lane: admitted vs rejected along the L-shaped reject path)
     let botAdmit = "";
     for (let i = 0; i < 4; i++) {
       const ph = ((t * 0.85) + i / 4) % 1;
@@ -325,56 +336,66 @@
     }
     let botShed = "";
     for (let i = 0; i < 5; i++) {
-      const ph = ((t * 1.1) + i / 5) % 1;
-      const x = 352 + ph * 170;
-      const y = 324 + ph * 44;
+      const ph = ((t * 0.95) + i / 5) % 1;
+      let x;
+      let y;
+      if (ph < 0.28) {
+        const leg = ph / 0.28;
+        x = 346;
+        y = 324 + leg * 39;
+      } else {
+        const leg = (ph - 0.28) / 0.72;
+        x = 346 + leg * 124;
+        y = 363;
+      }
       botShed += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="10" height="10" fill="${fail}" stroke="${border}" stroke-width="1.3" />`;
     }
 
-    // Animated TTFT meter fill (full scale when paused / reduced-motion)
+    // TTFT meter widths (full scale when paused or with reduced motion)
     const ttftGrow = state.flowPlaying ? Math.min(1, 0.4 + 0.6 * Math.min(t / 1.0, 1)) : 1;
     const badBarW = (242 * ttftGrow).toFixed(1);
-    const goodBarW = Math.max(14, (242 * (482.6 / 7469.1) * ttftGrow)).toFixed(1);
+    const inVllmBarW = Math.max(12, 242 * (482.6 / 7469.1) * ttftGrow);
+    const clientObsBarW = Math.max(inVllmBarW + 10, 242 * (2600 / 7469.1) * ttftGrow);
 
     return `
       <svg viewBox="0 0 1120 445" role="img" aria-labelledby="flow-overload-title">
-        <title id="flow-overload-title">Animated c=64 overload saturation comparison between naive unbounded queue and bounded admission shedding</title>
+        <title id="flow-overload-title">Animated c=64 overload saturation comparison between ungated vLLM queueing and bounded admission control</title>
 
         <!-- Header Ribbon -->
         <rect x="14" y="12" width="1092" height="36" fill="${subtle}" stroke="${border}" stroke-width="2" />
-        <text x="28" y="35" fill="${ink}" font-family="Martian Mono, monospace" font-size="12" font-weight="700">c = 64 SIMULTANEOUS BURST AGAINST vLLM --max-num-seqs 16 (AWQ 4-BIT ON A10G)</text>
-        <text x="1092" y="35" text-anchor="end" fill="${fail}" font-family="Martian Mono, monospace" font-size="11" font-weight="700">TPOT PROTECTED AT ~11.8 ms/tok</text>
+        <text x="28" y="35" fill="${ink}" font-family="Martian Mono, monospace" font-size="11.8" font-weight="700">c = 64 SIMULTANEOUS BURST AGAINST vLLM --max-num-seqs 16 (AWQ 4-BIT ON A10G)</text>
+        <text x="1092" y="35" text-anchor="end" fill="${ink}" font-family="Martian Mono, monospace" font-size="10.8" font-weight="700">TPOT p50 ≈ 11.8 ms in both arms</text>
 
         <!-- LEFT: 64-req Burst Source -->
         <rect x="18" y="68" width="128" height="316" fill="${card}" stroke="${border}" stroke-width="2" />
         <rect x="18" y="68" width="128" height="26" fill="${fail}" />
-        <text x="82" y="85" text-anchor="middle" fill="#FFFFFF" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">TRAFFIC SPIKE</text>
+        <text x="82" y="85" text-anchor="middle" fill="${onFill}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">TRAFFIC SPIKE</text>
         <text x="82" y="138" text-anchor="middle" fill="${fail}" font-family="Martian Mono, monospace" font-size="22" font-weight="700">c = 64</text>
         <text x="82" y="158" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="10">simultaneous</text>
         <text x="82" y="173" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="10">SSE requests</text>
         <line x1="34" y1="198" x2="130" y2="198" stroke="${border}" stroke-dasharray="4,3" />
         <text x="82" y="226" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="10" font-weight="700">4× GPU slot</text>
         <text x="82" y="242" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="10" font-weight="700">capacity (16)</text>
-        <text x="82" y="274" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.5">1 wave = 2.35s</text>
+        <text x="82" y="274" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.5">1 wave ≈ 2.35s</text>
         <text x="82" y="290" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.5">4 waves = 9.39s</text>
 
-        <!-- TOP LANE: NAIVE UNBOUNDED PROXY -->
+        <!-- TOP LANE: NO ADMISSION CONTROL -->
         <rect x="164" y="68" width="942" height="134" fill="${card}" stroke="${border}" stroke-width="2" />
         <rect x="164" y="68" width="942" height="26" fill="${failSoft}" stroke="${border}" stroke-width="2" />
-        <text x="178" y="85" fill="${fail}" font-family="Martian Mono, monospace" font-size="11" font-weight="700">BASELINE · NAIVE UNBOUNDED PROXY (0 shed · 64/64 forwarded to vLLM)</text>
+        <text x="178" y="85" fill="${fail}" font-family="Martian Mono, monospace" font-size="11" font-weight="700">NO ADMISSION CONTROL (0 rejected · 64/64 forwarded to vLLM)</text>
         <text x="1094" y="85" text-anchor="end" fill="${fail}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">TTFT p95 = 7,469.1 ms</text>
 
         <line x1="146" y1="133" x2="354" y2="133" stroke="${fail}" stroke-width="2.5" />
         ${topPackets}
 
-        <!-- Naive pass-through box -->
+        <!-- Pass-through proxy box -->
         <rect x="206" y="108" width="128" height="54" fill="${subtle}" stroke="${border}" stroke-width="1.5" />
-        <text x="270" y="131" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="10" font-weight="700">Naive Proxy</text>
+        <text x="270" y="131" text-anchor="middle" fill="${ink}" font-family="Martian Mono, monospace" font-size="10" font-weight="700">Ungated Proxy</text>
         <text x="270" y="147" text-anchor="middle" fill="${fail}" font-family="Martian Mono, monospace" font-size="9.5">forwards all 64</text>
 
-        <!-- vLLM Internal Wait Queue (48 red pulsing blocks) -->
+        <!-- vLLM Internal Wait Queue (48 waiting) -->
         <rect x="358" y="102" width="186" height="88" fill="${failSoft}" stroke="${fail}" stroke-width="2" />
-        <text x="451" y="182" text-anchor="middle" fill="${fail}" font-family="Martian Mono, monospace" font-size="9.5" font-weight="700">vLLM Wait Q: 48 stuck</text>
+        <text x="451" y="182" text-anchor="middle" fill="${fail}" font-family="Martian Mono, monospace" font-size="9.5" font-weight="700">48 waiting in vLLM</text>
         ${waitBlocks}
 
         <!-- Active 16 slots -->
@@ -387,13 +408,13 @@
         <rect x="680" y="126" width="242" height="22" fill="${subtle}" stroke="${border}" stroke-width="2" />
         <rect x="680" y="126" width="${badBarW}" height="22" fill="${fail}" />
         <text x="932" y="141" fill="${fail}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">4 waves · 1,090 tok/s</text>
-        <text x="680" y="170" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.5">All 64 finish eventually, but interactive clients time out waiting 7.5 s.</text>
+        <text x="680" y="170" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.5">All 64 complete; Wave 4 waits ~7.0 s before prefill starts.</text>
 
-        <!-- BOTTOM LANE: BOUNDED ADMISSION GATE -->
+        <!-- BOTTOM LANE: ADMISSION GATE -->
         <rect x="164" y="216" width="942" height="176" fill="${card}" stroke="${border}" stroke-width="2" />
         <rect x="164" y="216" width="942" height="26" fill="${passSoft}" stroke="${border}" stroke-width="2" />
-        <text x="178" y="233" fill="${pass}" font-family="Martian Mono, monospace" font-size="11" font-weight="700">MITIGATED · BOUNDED ADMISSION GATE (max_inflight=16, max_queue=8 · 40 shed 429)</text>
-        <text x="1094" y="233" text-anchor="end" fill="${pass}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">in-vLLM TTFT = 482.6 ms (15.5×)</text>
+        <text x="178" y="233" fill="${pass}" font-family="Martian Mono, monospace" font-size="11" font-weight="700">ADMISSION GATE (16 in flight + 8 queued · 40 rejected)</text>
+        <text x="1094" y="233" text-anchor="end" fill="${pass}" font-family="Martian Mono, monospace" font-size="10.2" font-weight="700">~2.6 s client TTFT† (482.6 ms in-vLLM)</text>
 
         <line x1="146" y1="285" x2="292" y2="285" stroke="${pass}" stroke-width="2.5" />
         ${botAdmit}
@@ -406,34 +427,35 @@
 
         <!-- Bounded Queue (8) -->
         <rect x="424" y="256" width="84" height="68" fill="${subtle}" stroke="${amber}" stroke-width="2" />
-        <text x="466" y="271" text-anchor="middle" fill="${amber}" font-family="Martian Mono, monospace" font-size="9" font-weight="700">8 Queue*</text>
+        <text x="466" y="271" text-anchor="middle" fill="${amber}" font-family="Martian Mono, monospace" font-size="9" font-weight="700">8 Queue†</text>
         ${boundedQ}
 
-        <!-- Active 16 slots (vLLM wait Q = 0!) -->
-        <rect x="524" y="256" width="134" height="68" fill="${passSoft}" stroke="${pass}" stroke-width="2" />
-        <text x="591" y="269" text-anchor="middle" fill="${pass}" font-family="Martian Mono, monospace" font-size="9" font-weight="700">16 Active · Wait Q = 0</text>
-        ${renderActive16(558, 275, pass)}
+        <!-- Active 16 slots (vLLM wait Q = 0) -->
+        <rect x="524" y="254" width="134" height="74" fill="${passSoft}" stroke="${pass}" stroke-width="2" />
+        <text x="591" y="268" text-anchor="middle" fill="${pass}" font-family="Martian Mono, monospace" font-size="9" font-weight="700">16 Active (Wait 0)</text>
+        ${renderActive16(558, 275, pass, 12)}
 
-        <!-- Deflected 40 HTTP 429 Shed Path -->
-        <path d="M 351 324 L 351 368 L 535 368" fill="none" stroke="${fail}" stroke-width="2" stroke-dasharray="5,4" />
+        <!-- Deflected 40 Admission Rejects Path -->
+        <path d="M 351 324 L 351 368 L 480 368" fill="none" stroke="${fail}" stroke-width="2" stroke-dasharray="5,4" />
         ${botShed}
-        <rect x="536" y="346" width="232" height="36" fill="${failSoft}" stroke="${fail}" stroke-width="2" />
-        <text x="652" y="363" text-anchor="middle" fill="${fail}" font-family="Martian Mono, monospace" font-size="10" font-weight="700">40 SHED → HTTP 429 (&lt;1 ms)</text>
-        <text x="652" y="376" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="8.8">62.5% fast-failed · prod Retry-After: 3s</text>
+        <rect x="480" y="346" width="290" height="36" fill="${failSoft}" stroke="${fail}" stroke-width="2" />
+        <text x="625" y="361" text-anchor="middle" fill="${fail}" font-family="Martian Mono, monospace" font-size="9.4" font-weight="700">40 REJECTED (62.5% · in-process)</text>
+        <text x="625" y="375" text-anchor="middle" fill="${muted}" font-family="Martian Mono, monospace" font-size="8.4">no HTTP round trip · rec. Retry-After 3s</text>
 
-        <!-- Bottom TTFT Meter + Honest Disclosure -->
-        <text x="680" y="271" fill="${pass}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">In-vLLM TTFT p95: 482.6 ms (15.5× cut)</text>
+        <!-- Bottom TTFT meter + timing note (green = 482.6 ms in-vLLM; amber = Wave-2 wait to ~2.6 s client-obs) -->
+        <text x="680" y="271" fill="${pass}" font-family="Martian Mono, monospace" font-size="10.2" font-weight="700">Client TTFT p95†: ~2.6 s (in-vLLM: 482.6 ms)</text>
         <rect x="680" y="279" width="242" height="22" fill="${subtle}" stroke="${border}" stroke-width="2" />
-        <rect x="680" y="279" width="${goodBarW}" height="22" fill="${pass}" />
+        <rect x="680" y="279" width="${clientObsBarW.toFixed(1)}" height="22" fill="${amber}" opacity="0.82" />
+        <rect x="680" y="279" width="${inVllmBarW.toFixed(1)}" height="22" fill="${pass}" />
         <text x="932" y="294" fill="${ink}" font-family="Martian Mono, monospace" font-size="10.5" font-weight="700">882.9 tok/s</text>
-        <text x="680" y="320" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.3">*Honesty: 8 queued reqs waited ~2.35s behind Wave 1</text>
-        <text x="680" y="335" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.3">(~2.6s client-obs. TTFT p95; max_queue=0 would cap ≤483ms).</text>
-        <text x="782" y="369" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.2">GPU run used in-process gate; FastAPI verified in pytest.</text>
+        <text x="680" y="318" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.1">†8 queued requests waited ~2.35 s for Wave 1 (wall 4.35 s).</text>
+        <text x="680" y="333" fill="${muted}" font-family="Martian Mono, monospace" font-size="9.1">Set max_queue=0 to cap client TTFT at ≤483 ms.</text>
+        <text x="782" y="368" fill="${muted}" font-family="Martian Mono, monospace" font-size="8.8">Gate in-process; HTTP 429 in pytest.</text>
 
         <!-- Bottom Comparison Ribbon (max-num-seqs=64) -->
         <rect x="18" y="406" width="1088" height="28" fill="${subtle}" stroke="${border}" stroke-width="1.5" />
         <text x="30" y="424" fill="${ink}" font-family="Martian Mono, monospace" font-size="9.6" font-weight="700">
-          3rd Arm (max-num-seqs=64): 64/64 OK, 1,890.5 tok/s, TTFT 1,945.9 ms — but TPOT slows 2.27× (11.75→26.72 ms). seqs=TPOT knob; gate=TTFT knob.
+          max-num-seqs 64: 64/64 served, 1,890.5 tok/s, TTFT p95 1,945.9 ms, TPOT 26.72 ms (2.27× slower per stream).
         </text>
       </svg>`;
   }
@@ -469,8 +491,15 @@
   }
 
   /* =========================================================
-     3. UTILIZATION BREAK-EVEN WORKBENCH (LOG-Y SMOOTH 1/u)
+     3. UTILIZATION BREAK-EVEN WORKBENCH (LOG-Y 1/u CURVE)
      ========================================================= */
+  function syncBasisToggleUi() {
+    const btn = document.getElementById("toggle-basis");
+    if (!btn) return;
+    btn.textContent = state.blendedTokens ? "Basis: Blended In+Out" : "Basis: Output-Only";
+    btn.setAttribute("aria-pressed", String(state.blendedTokens));
+  }
+
   function renderBreakeven() {
     if (!state.results) return;
     const bfSweep32 = (state.results.sweeps?.bf16 || []).find((r) => r.concurrency === 32) || {};
@@ -491,8 +520,8 @@
     document.getElementById("val-gpu-rate").textContent = `$${state.gpuRate.toFixed(2)}/hr`;
     document.getElementById("val-hosted-rate").textContent = `$${hosted.toFixed(2)}/1M`;
     document.getElementById("be-chart-title").textContent = state.blendedTokens
-      ? "$/1M Blended In+Out Tokens vs. Sustained Utilization (Log Y-Axis)"
-      : "$/1M Output Tokens vs. Sustained Utilization (Log Y-Axis)";
+      ? "$/1M Blended In+Out Tokens vs. Sustained Utilization (Cost Falls as 1/u)"
+      : "$/1M Output Tokens vs. Sustained Utilization (Cost Falls as 1/u)";
     document.getElementById("be-monthly-cost").textContent =
       `$${Math.round(effHourly * 730).toLocaleString()}/mo (${state.haReplicas}× A10G @ $${state.gpuRate.toFixed(2)}/hr)`;
 
@@ -502,25 +531,28 @@
     const awqNow = costAt(peakAwq, util);
     const bfNow = costAt(peakBf, util);
 
-    // 3 Live Comparator Cards
+    // Comparator cards
     const comps = [
       { name: "HF Router (7B)", price: 0.2, note: "Serverless open-weight API" },
       { name: "Bedrock Llama 3.1 8B", price: 0.22, note: "Managed serverless open-weight" },
-      { name: "Bedrock Claude 3 Haiku*", price: 1.25, note: "Proprietary-tier cost ref*" },
+      { name: "Bedrock Claude 3 Haiku‡", price: 1.25, note: "Proprietary-tier cost ref‡" },
     ];
     document.getElementById("verdict-strip").innerHTML = comps
       .map((c) => {
         const uStar = beUtil(peakAwq, c.price);
         const wins = awqNow < c.price;
         const deltaPct = ((awqNow - c.price) / c.price) * 100;
+        const deltaStr = Math.abs(deltaPct) < 0.95
+          ? `${deltaPct >= 0 ? "+" : ""}${deltaPct.toFixed(1)}%`
+          : `${deltaPct >= 0 ? "+" : ""}${deltaPct.toFixed(0)}%`;
         return `
           <div class="verdict-card ${wins ? "wins" : "loses"}">
             <div class="verdict-head">
               <strong style="font-size:0.84rem;">vs. ${c.name} ($${c.price.toFixed(2)})</strong>
-              <span class="tag ${wins ? "tag-pass" : "tag-fail"}">${wins ? "AWQ4 WINS" : "HOSTED CHEAPER"}</span>
+              <span class="tag ${wins ? "tag-pass" : "tag-fail"}">${wins ? "Self-hosted cheaper" : "Hosted cheaper"}</span>
             </div>
-            <div class="verdict-price">AWQ4 $${awqNow.toFixed(4)} <span style="font-size:0.74rem;font-weight:600;color:var(--ink-muted);">(${deltaPct >= 0 ? "+" : ""}${deltaPct.toFixed(0)}%)</span></div>
-            <div class="verdict-sub">Break-even u*: <strong>${uStar > 100 ? `${uStar.toFixed(1)}% (>100%, impossible)` : `${uStar.toFixed(1)}% util`}</strong> · ${c.note}</div>
+            <div class="verdict-price">AWQ4 $${awqNow.toFixed(4)} <span style="font-size:0.74rem;font-weight:600;color:var(--ink-muted);">(${deltaStr})</span></div>
+            <div class="verdict-sub">Break-even u*: <strong>${uStar > 100 ? "no break-even (needs >100%)" : `${uStar.toFixed(1)}% util`}</strong> · ${c.note}</div>
           </div>`;
       })
       .join("");
@@ -548,7 +580,7 @@
       })
       .join("");
 
-    // Smooth 48-point Log-Y 1/u SVG Chart
+    // Log-Y 1/u SVG chart
     const W = 620;
     const H = 290;
     const pad = { top: 28, right: 24, bottom: 40, left: 64 };
@@ -556,9 +588,9 @@
     const plotH = H - pad.top - pad.bottom;
 
     const awq100 = costAt(peakAwq, 100);
-    const bf10 = costAt(peakBf, 10);
+    const bf5 = costAt(peakBf, 5);
     const minY = Math.min(0.05, Math.max(0.02, awq100 * 0.72));
-    const maxY = Math.max(6.0, Math.min(40.0, bf10 * 1.4));
+    const maxY = Math.max(8.0, bf5 * 1.15);
     const logMin = Math.log10(minY);
     const logMax = Math.log10(maxY);
 
@@ -570,7 +602,7 @@
 
     const { ink, muted, border, indigo, pass, amber } = theme();
 
-    const yTicks = [0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0].filter((v) => v >= minY * 0.99 && v <= maxY * 1.01);
+    const yTicks = [0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0].filter((v) => v >= minY * 0.99 && v <= maxY * 1.01);
     let grid = "";
     for (const v of yTicks) {
       const y = yP(v);
@@ -595,7 +627,6 @@
     bfPts.push(`${xP(100).toFixed(1)},${yP(costAt(peakBf, 100)).toFixed(1)}`);
     awqPts.push(`${xP(100).toFixed(1)},${yP(costAt(peakAwq, 100)).toFixed(1)}`);
 
-    // Reference lines: HF $0.20, Haiku $1.25, and selected hosted comparator
     const refLine = (price, label, color, labelSide = "left") => {
       const y = yP(price);
       const tx = labelSide === "left" ? pad.left + 6 : W - pad.right - 4;
@@ -605,10 +636,10 @@
         <text x="${tx}" y="${(y - 5).toFixed(1)}" text-anchor="${anchor}" fill="${color}" font-family="Martian Mono, monospace" font-size="9.5" font-weight="700">${label}</text>`;
     };
 
-    let refs = refLine(1.25, "Bedrock Haiku $1.25*", muted, "right");
+    let refs = refLine(1.25, "Bedrock Haiku $1.25‡", muted, "right");
     refs += refLine(hosted, `Selected Hosted $${hosted.toFixed(2)}/1M`, amber, "left");
 
-    // Break-even u* dot on AWQ4 curve
+    // Break-even u* marker on AWQ4 curve
     const uStarSel = beUtil(peakAwq, hosted);
     let beMarker = "";
     if (uStarSel >= 5 && uStarSel <= 100) {
@@ -620,7 +651,7 @@
         <text x="${Math.min(bx + 7, W - 115).toFixed(1)}" y="${(by + 16).toFixed(1)}" fill="${pass}" font-family="Martian Mono, monospace" font-size="9.5" font-weight="700">u* = ${uStarSel.toFixed(1)}%</text>`;
     }
 
-    // Live utilization vertical cursor
+    // Current utilization cursor
     const cx = xP(util);
     const cyAwq = yP(awqNow);
     const cyBf = yP(bfNow);
@@ -649,28 +680,29 @@
   }
 
   /* =========================================================
-     4. OVERLOAD COMPARISON BARS & TABLE (LEAD WITH MAXSEQS=64)
+     4. OVERLOAD COMPARISON BARS & TABLE
      ========================================================= */
   function renderOverload(results) {
     const exps = results.overload_experiments || [];
     const meta = {
       overload_burst_c64_maxseqs64: {
-        name: "1. Full Headroom (max-num-seqs=64 · TPOT trade-off)",
+        name: "A · max-num-seqs 64, no gate",
         seqs: 64,
         ttftCls: "bar-indigo",
         tpotCls: "bar-fail",
       },
       overload_unbounded_queue_c64: {
-        name: "2. Naive Unbounded Queue (max-num-seqs=16)",
+        name: "B · max-num-seqs 16, no gate",
         seqs: 16,
         ttftCls: "bar-fail",
         tpotCls: "bar-pass",
       },
       overload_bounded_admission_c64: {
-        name: "3. Bounded Admission Cap 24* (in-vLLM TTFT)",
+        name: "C · max-num-seqs 16 + gate (16 in flight, 8 queued)†",
         seqs: 16,
         ttftCls: "bar-pass",
         tpotCls: "bar-pass",
+        ttftSuffix: " in-vLLM (~2.6 s client)",
       },
     };
 
@@ -681,11 +713,26 @@
       .map((e) => {
         const m = meta[e.scenario] || { name: e.scenario, ttftCls: "bar-indigo" };
         const pct = Math.max(8, (Number(e.ttft_p95_ms) / maxTtft) * 100);
+        if (e.scenario === "overload_bounded_admission_c64") {
+          const clientPct = Math.max(pct + 8, (2600 / maxTtft) * 100);
+          const waitPct = Math.max(4, clientPct - pct);
+          return `
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span>${m.name}</span>
+                <span class="mono">${fmt(e.ttft_p95_ms, 1)} ms${m.ttftSuffix || ""}</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill ${m.ttftCls}" style="width:${pct.toFixed(1)}%">${fmt(e.ttft_p95_ms, 0)}</div>
+                <div class="bar-fill bar-amber" style="width:${waitPct.toFixed(1)}%">~2.6 s client</div>
+              </div>
+            </div>`;
+        }
         return `
           <div class="bar-row">
             <div class="bar-meta">
               <span>${m.name}</span>
-              <span class="mono">${fmt(e.ttft_p95_ms, 1)} ms</span>
+              <span class="mono">${fmt(e.ttft_p95_ms, 1)} ms${m.ttftSuffix || ""}</span>
             </div>
             <div class="bar-track">
               <div class="bar-fill ${m.ttftCls}" style="width:${pct.toFixed(1)}%">${fmt(e.ttft_p95_ms, 0)} ms</div>
@@ -852,7 +899,7 @@
           <td class="num">${fmt(row.ttft_p50_ms, 1)} / ${fmt(row.ttft_p95_ms, 1)}</td>
           <td class="num">${fmt(row.tpot_p50_ms, 2)} / ${fmt(row.tpot_p95_ms, 2)}</td>
           <td class="num">${fmt(row.e2e_p95_ms, 1)}</td>
-          <td class="num">${fmt(row.telemetry?.peak_vram_mb, 0)} MB</td>
+          <td class="num">${fmt(row.telemetry?.peak_vram_mb, 0)} MiB</td>
           <td class="num">${fmt(row.telemetry?.peak_kv_cache_pct, 1)}%</td>
           <td class="num">$${Number(row.cost_per_1m_output_tokens_usd_100pct_util || 0).toFixed(4)}</td>
         </tr>`)
@@ -860,7 +907,7 @@
   }
 
   /* =========================================================
-     6. 472-TRACE INSPECTOR (EXPLICIT COUNT, NO SILENT CAP)
+     6. PER-REQUEST TRACE EXPLORER
      ========================================================= */
   function populateTraceFilters() {
     const cfgs = Array.from(new Set(state.traces.map((t) => t.config_id))).sort();
@@ -898,7 +945,7 @@
     const slice = state.showAllTraces ? filtered : filtered.slice(0, 60);
 
     document.getElementById("trace-count-readout").textContent =
-      `Showing ${slice.length} of ${filtered.length} matching traces (${state.traces.length} total: ${gpuTotal} A10G GPU requests + ${shedTotal} in-process 429 sheds)`;
+      `Showing ${slice.length} of ${filtered.length} matching records (${gpuTotal} GPU request traces + ${shedTotal} in-process admission-shed records)`;
 
     const showBtn = document.getElementById("trace-show-all");
     showBtn.textContent = state.showAllTraces ? "Show First 60" : `Show All ${filtered.length}`;
@@ -911,20 +958,20 @@
           <td class="mono">${t.scenario}</td>
           <td class="num">${t.concurrency}</td>
           <td class="mono">${t.prompt_id}</td>
-          <td class="num">${t.shed ? '<span class="tag tag-fail">429 shed</span>' : t.status_code}</td>
+          <td class="num">${t.shed ? '<span class="tag tag-fail">shed (in-process)</span>' : t.status_code}</td>
           <td class="num">${t.prompt_tokens}</td>
           <td class="num">${t.completion_tokens}</td>
-          <td class="num">${fmt(t.ttft_ms, 1)}</td>
-          <td class="num">${fmt(t.tpot_ms, 2)}</td>
-          <td class="num">${fmt(t.itl_p95_ms, 2)}</td>
-          <td class="num">${fmt(t.e2e_ms, 1)}</td>
+          <td class="num">${t.shed ? "—" : fmt(t.ttft_ms, 1)}</td>
+          <td class="num">${t.shed ? "—" : fmt(t.tpot_ms, 2)}</td>
+          <td class="num">${t.shed ? "—" : fmt(t.itl_p95_ms, 2)}</td>
+          <td class="num">${t.shed ? "—" : fmt(t.e2e_ms, 1)}</td>
         </tr>`)
       .join("");
   }
 
   function renderAll() {
-    if (!state.results) return;
     renderGpuFlowFrame();
+    if (!state.results) return;
     renderBreakeven();
     renderOverload(state.results);
     renderSweep(state.results);
@@ -932,10 +979,10 @@
   }
 
   /* =========================================================
-     7. WIRE INTERACTIONS & INIT
+     7. INTERACTIONS & INITIALIZATION
      ========================================================= */
   function wireControls() {
-    // Theme toggle (Light-first Warm Paper default)
+    // Theme toggle
     document.getElementById("theme-toggle").addEventListener("click", (ev) => {
       const root = document.documentElement;
       const isDark = root.getAttribute("data-theme") === "dark";
@@ -947,7 +994,7 @@
       renderAll();
     });
 
-    // §02 Tabs (Animated Flow vs Excalidraw)
+    // §02 Tabs (GPU Memory & Scheduler vs System Diagram)
     const tabFlow = document.getElementById("tab-flow");
     const tabExcal = document.getElementById("tab-excal");
     const panelFlow = document.getElementById("panel-flow");
@@ -971,7 +1018,7 @@
     tabFlow.addEventListener("click", () => switchArchTab("flow"));
     tabExcal.addEventListener("click", () => switchArchTab("excal"));
 
-    // Flow Play / Pause & Mode Switcher
+    // Flow Play / Pause & Mode Switcher (synchronized with deep-dive panel)
     const playBtn = document.getElementById("flow-toggle-play");
     playBtn.textContent = state.flowPlaying ? "Pause Flow" : "Play Flow";
     playBtn.setAttribute("aria-pressed", String(state.flowPlaying));
@@ -984,6 +1031,10 @@
 
     const btnQuant = document.getElementById("mode-quant");
     const btnOverload = document.getElementById("mode-overload");
+    const ddHost = document.getElementById("flow-deepdive");
+    const ddQuant = document.getElementById("deepdive-quant");
+    const ddOverload = document.getElementById("deepdive-overload");
+
     const setFlowMode = (mode) => {
       state.flowMode = mode;
       state.flowTime = 0;
@@ -992,6 +1043,11 @@
       btnQuant.setAttribute("aria-pressed", String(isQuant));
       btnOverload.classList.toggle("active", !isQuant);
       btnOverload.setAttribute("aria-pressed", String(!isQuant));
+      if (ddQuant && ddOverload && ddHost) {
+        ddQuant.classList.toggle("hidden", !isQuant);
+        ddOverload.classList.toggle("hidden", isQuant);
+        ddHost.classList.toggle("mode-overload", !isQuant);
+      }
       document.getElementById("flow-status-readout").textContent = isQuant
         ? "A10G Budget: 0.90 × 23,028 MiB = 20.24 GiB · 600 GB/s GDDR6"
         : "c=64 Saturation vs max-num-seqs=16 · 1 wave ≈ 2.35 s";
@@ -1000,7 +1056,7 @@
     btnQuant.addEventListener("click", () => setFlowMode("quant"));
     btnOverload.addEventListener("click", () => setFlowMode("overload"));
 
-    // Excalidraw Zoom
+    // System diagram zoom controls
     const img = document.getElementById("diagram-img");
     const zoomReset = document.getElementById("zoom-reset");
     const applyZoom = (val) => {
@@ -1034,6 +1090,21 @@
       btn.addEventListener("click", () => {
         state.utilPct = Number(btn.dataset.util);
         utilSlider.value = String(state.utilPct);
+        if (btn.dataset.setBlended === "true" || btn.dataset.setBlended === "false") {
+          state.blendedTokens = btn.dataset.setBlended === "true";
+          syncBasisToggleUi();
+          // Reset comparator to $0.20 and 1x GPU so the $0.20 BE preset matches its label
+          state.hostedRate = 0.2;
+          hostSlider.value = "0.20";
+          state.gpuRate = 1.0;
+          gpuSlider.value = "1.00";
+          state.haReplicas = 1;
+          const haBtn = document.getElementById("toggle-ha");
+          if (haBtn) {
+            haBtn.textContent = "Replicas: 1× Single GPU";
+            haBtn.setAttribute("aria-pressed", "false");
+          }
+        }
         renderBreakeven();
       });
     });
@@ -1052,10 +1123,9 @@
       });
     });
 
-    document.getElementById("toggle-basis").addEventListener("click", (ev) => {
+    document.getElementById("toggle-basis").addEventListener("click", () => {
       state.blendedTokens = !state.blendedTokens;
-      ev.currentTarget.textContent = state.blendedTokens ? "Basis: Blended In+Out" : "Basis: Output-Only";
-      ev.currentTarget.setAttribute("aria-pressed", String(state.blendedTokens));
+      syncBasisToggleUi();
       renderBreakeven();
     });
 

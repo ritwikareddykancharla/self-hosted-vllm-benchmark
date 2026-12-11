@@ -17,23 +17,23 @@
         <span>Self-Hosted vLLM Inference Benchmark</span>
       </a>
       <div class="nav-links">
-        <a class="btn btn-indigo" href="#workbench">Break-Even Workbench</a>
+        <a class="btn btn-indigo" href="#workbench">Cost Model</a>
         <a class="btn btn-secondary" href="https://huggingface.co/jobs/ritwika96/6b18f04b6c85904311536696" target="_blank" rel="noopener">HF GPU Job</a>
-        <a class="btn btn-secondary" href="https://huggingface.co/datasets/ritwika96/vllm-quant-benchmark-results" target="_blank" rel="noopener">472-Trace Dataset</a>
+        <a class="btn btn-secondary" href="https://huggingface.co/datasets/ritwika96/vllm-quant-benchmark-results" target="_blank" rel="noopener">Trace Dataset</a>
         <a class="btn btn-secondary" href="https://github.com/ritwikareddykancharla/self-hosted-vllm-benchmark" target="_blank" rel="noopener">GitHub Repo</a>
         <button class="btn btn-secondary" id="theme-toggle" type="button" aria-pressed="false">Dark Mode</button>
       </div>
     </div>
   </header>
 
-  <nav class="sticky-toc" aria-label="Blueprint sections">
+  <nav class="sticky-toc" aria-label="Page sections">
     <div class="container sticky-toc-inner">
-      <span class="toc-label">Blueprint</span>
-      <a class="toc-chip" href="#problem">§01 Problem</a>
-      <a class="toc-chip" href="#architecture">§02 Animated GPU Flow &amp; Architecture</a>
-      <a class="toc-chip" href="#workbench">§03 Break-Even &amp; Overload Workbench</a>
-      <a class="toc-chip" href="#benchmark">§04 Live A10G vLLM Benchmark</a>
-      <a class="toc-chip" href="#tradeoffs">§05 Engineering Trade-Offs</a>
+      <span class="toc-label">Contents</span>
+      <a class="toc-chip" href="#problem">§01 Bottlenecks</a>
+      <a class="toc-chip" href="#architecture">§02 GPU &amp; Scheduler Internals</a>
+      <a class="toc-chip" href="#workbench">§03 Cost Model &amp; Overload</a>
+      <a class="toc-chip" href="#benchmark">§04 Concurrency Sweep &amp; Traces</a>
+      <a class="toc-chip" href="#tradeoffs">§05 Limits &amp; Reproducibility</a>
     </div>
   </nav>
 
@@ -41,48 +41,47 @@
     <!-- HERO -->
     <section class="hero">
       <div class="hero-top-row">
-        <span class="eyebrow" id="hw-eyebrow">ML Inference Systems Blueprint · NVIDIA A10G · vLLM 0.35.0</span>
+        <span class="eyebrow" id="hw-eyebrow">Benchmark · NVIDIA A10G · vLLM 0.35.0</span>
         <span class="runtime-pill" id="runtime-pill">
-          <span class="pulse-dot" aria-hidden="true"></span>
-          <span>HF Job 6b18f04b · 432 GPU SSE Reqs + 40 Admission Sheds · Static CloudFront Ready</span>
+          <span>HF Job 6b18f04b · 432 GPU requests · 40 admission rejects</span>
         </span>
       </div>
 
       <h1>Self-Hosted vLLM Inference Benchmark: BF16 vs. AWQ 4-bit on NVIDIA A10G</h1>
 
       <p class="hero-sub">
-        Quantizing Qwen2.5-7B to AWQ 4-bit on a 24 GB A10G cuts weight VRAM 63.0%, triples PagedAttention KV headroom, and doubles c=32 throughput—yet a dedicated $1.00/hr GPU still loses to serverless $0.20/1M APIs unless utilization exceeds 82.9% (output-only) or 46.3% (blended at 126:160 in:out; 42.1% vs. $0.22).
+        Quantizing Qwen2.5-7B to AWQ 4-bit on a 24 GB A10G cuts static model weights by 63.0%, triples PagedAttention KV token capacity, and doubles aggregate throughput at 32 concurrent streams. Even so, a dedicated $1.00/hr GPU costs more than $0.20/1M serverless APIs unless sustained utilization stays above 82.9% on an output-only basis—or 46.3% on a blended input+output basis at this workload's 126:160 token ratio (42.1% against $0.22/1M).
       </p>
 
-      <div class="deadpan-brief card">
-        <p>Built an end-to-end self-hosted inference stack (vLLM 0.35.0, async OpenAI SSE load generator, bounded admission-control FastAPI gateway, and utilization break-even engine) benchmarked on an NVIDIA A10G (<code>a10g-small</code>, 23,028 MB VRAM, 600 GB/s GDDR6, $1.00/hr):</p>
+      <div class="exec-summary card">
+        <p>The stack: vLLM 0.35.0, an async OpenAI SSE load generator, a FastAPI admission gateway, and a utilization cost model, run on one NVIDIA A10G (<code>a10g-small</code>, 23,028 MiB VRAM, 600 GB/s GDDR6, $1.00/hr):</p>
         <ul>
-          <li><strong>BF16 vs. AWQ 4-bit concurrency sweep (<code>c = 1..32</code>):</strong> Identical 64-prompt seeded workload (<code>seed=20261209</code>, <code>max_tokens=160</code>, <code>--no-enable-prefix-caching</code>), capturing per-request TTFT, TPOT, ITL, E2E latency, <code>nvidia-smi</code> VRAM/power, and vLLM Prometheus KV metrics.</li>
-          <li><strong>Two-knob saturation experiment (<code>c = 64</code> burst):</strong> Contrasts raising <code>--max-num-seqs 64</code> (TPOT knob: 1,890.5 tok/s, 26.72 ms TPOT) against capping <code>--max-num-seqs 16</code> (11.75 ms TPOT) with naive unbounded queueing vs. bounded 16 + 8 admission shedding (40/64 fast-failed 429s).</li>
-          <li><strong>Honest unit-economics engine:</strong> Models output-only and blended input+output $/1M curves across 5%–100% sustained utilization, Spot/Reserved/On-Demand A10G pricing, and 2× N+1 HA failover replicas.</li>
-          <li><strong>Transparent methodology caveats:</strong> AWQ 4-bit accuracy/perplexity was <em>not</em> evaluated in this run; the GPU overload arm ran in-process admission (482.6 ms in-vLLM service TTFT p95; ~2.6 s reconstructed client-observed incl. Wave-2 wait), while the FastAPI gateway HTTP 429 boundary is verified offline in pytest.</li>
+          <li><strong>BF16 vs. AWQ 4-bit concurrency sweep (<code>c = 1..32</code>):</strong> Identical 64-prompt seeded workload (<code>seed=20261209</code>, <code>max_tokens=160</code>, <code>--max-model-len 2048</code>, <code>--no-enable-prefix-caching</code>), recording per-request TTFT, TPOT, ITL, E2E latency, <code>nvidia-smi</code> VRAM/power, and vLLM Prometheus KV metrics.</li>
+          <li><strong>Saturation sweep (<code>c = 64</code> simultaneous burst):</strong> Compares three settings on AWQ 4-bit: <code>--max-num-seqs 64</code> (1,890.5 tok/s aggregate, 26.72 ms TPOT), <code>--max-num-seqs 16</code> ungated (11.78 ms TPOT, 48 requests queued inside vLLM, 7,469.1 ms TTFT p95), and <code>--max-num-seqs 16</code> with an admission cap of 16 in-flight + 8 queued (40 of 64 rejected at admission).</li>
+          <li><strong>Cost model:</strong> Plots output-only and blended input+output $/1M curves across 5%–100% sustained utilization, Spot/Reserved/On-Demand A10G pricing, and 2× N+1 HA failover replicas.</li>
+          <li><strong>Not measured:</strong> AWQ 4-bit accuracy and perplexity were not evaluated in this run. The GPU overload arm enforced the 16+8 admission cap in-process inside the benchmark harness (recording 40 admission rejects without traversing the FastAPI HTTP socket), while the FastAPI gateway's HTTP 429 response path is covered by offline pytest integration tests.</li>
         </ul>
-        <p>Measured directly on NVIDIA A10G (HF Job <a href="https://huggingface.co/jobs/ritwika96/6b18f04b6c85904311536696" target="_blank" rel="noopener" style="color:var(--indigo);">6b18f04b6c85904311536696</a>, 472 traces checked into <a href="https://huggingface.co/datasets/ritwika96/vllm-quant-benchmark-results" target="_blank" rel="noopener" style="color:var(--indigo);">HF Dataset</a>):</p>
+        <p>Results (HF Job <a href="https://huggingface.co/jobs/ritwika96/6b18f04b6c85904311536696" target="_blank" rel="noopener" style="color:var(--indigo);">6b18f04b6c85904311536696</a>, 432 GPU request traces + 40 shed records in <a href="https://huggingface.co/datasets/ritwika96/vllm-quant-benchmark-results" target="_blank" rel="noopener" style="color:var(--indigo);">HF Dataset</a>):</p>
         <ul class="metrics-list">
-          <li>Weight VRAM: <strong>14.28 → 5.28 GiB (-63.0%)</strong> · PagedAttention KV ceiling: <strong>82,944 → 250,880 tokens (3.02×; 40 → 122 full-2k seqs)</strong></li>
-          <li>Output throughput: <strong>30.5 → 93.6 tok/s (3.07×) at c=1</strong> · <strong>792.9 → 1,675.3 tok/s (2.11×) at c=32</strong> · <strong>$0.1658 / 1M out ($0.0927 / 1M total)</strong></li>
-          <li>c=64 overload (<code>max-num-seqs=16</code>): in-vLLM TTFT p95 <strong>7,469.1 → 482.6 ms (15.5×)</strong>, vLLM wait queue <strong>48 → 0</strong> (client-obs. ~2.6 s incl. Wave-2 wait)</li>
+          <li>Static weights: <strong>14.28 → 5.28 GiB (-63.0%)</strong> · PagedAttention KV pool: <strong>4.69 → 13.61 GiB (2.90× bytes; 82,944 → 250,880 KV tokens = 3.02×; 40 → 122 full-2k seqs)</strong></li>
+          <li>Output throughput: <strong>30.5 → 93.6 tok/s (3.07×) at c=1</strong> · <strong>792.9 → 1,675.3 tok/s (2.11×) at c=32</strong> · <strong>$0.1658 / 1M out ($0.0927 / 1M blended)</strong> at 100% utilization</li>
+          <li>c=64 burst (<code>max-num-seqs=16</code>): client-observed TTFT p95 <strong>7,469.1 ms → ~2.6 s (~2.9× lower)</strong> for the 24 admitted requests (62.5% rejected at admission; in-vLLM service TTFT p95 <strong>482.6 ms</strong>, vLLM wait queue <strong>48 → 0</strong>)</li>
         </ul>
       </div>
 
       <div class="hero-actions">
-        <a class="btn btn-indigo" href="#architecture">Watch Animated A10G Flow</a>
-        <a class="btn btn-slate" href="#workbench">Drag Utilization Break-Even Slider</a>
+        <a class="btn btn-indigo" href="#architecture">How It Works</a>
+        <a class="btn btn-slate" href="#workbench">Cost Model</a>
         <a class="btn btn-secondary" href="https://huggingface.co/jobs/ritwika96/6b18f04b6c85904311536696" target="_blank" rel="noopener">Inspect HF GPU Job ↗</a>
-        <a class="btn btn-secondary" href="https://huggingface.co/datasets/ritwika96/vllm-quant-benchmark-results" target="_blank" rel="noopener">472 Traces on HF Hub ↗</a>
+        <a class="btn btn-secondary" href="https://huggingface.co/datasets/ritwika96/vllm-quant-benchmark-results" target="_blank" rel="noopener">Trace Dataset on HF Hub ↗</a>
       </div>
 
-      <!-- 4-COLUMN ANIMATED KPI STRIP -->
+      <!-- 4-COLUMN KPI STRIP -->
       <div class="kpi-strip" id="kpi-strip" aria-label="Headline benchmark metrics">
         <div class="card kpi-card" style="border-top-color:var(--pass);">
           <div class="kpi-val" data-count-target="-63.0" data-prefix="" data-suffix="%" data-decimals="1">-63.0%</div>
           <div class="kpi-label">Weight VRAM Saved (-9.00 GiB)</div>
-          <div class="kpi-sub">14.28 → 5.28 GiB · 3.02× KV cap (82.9k → 250.9k tok)</div>
+          <div class="kpi-sub">14.28 → 5.28 GiB · +8.92 GiB KV (3.02× KV tokens)</div>
         </div>
         <div class="card kpi-card" style="border-top-color:var(--indigo);">
           <div class="kpi-val" data-count-target="2.11" data-prefix="" data-suffix="×" data-decimals="2">2.11×</div>
@@ -91,14 +90,18 @@
         </div>
         <div class="card kpi-card" style="border-top-color:var(--amber);">
           <div class="kpi-val" data-count-target="0.1658" data-prefix="$" data-suffix="" data-decimals="4">$0.1658</div>
-          <div class="kpi-label">Best Self-Hosted $/1M Output</div>
-          <div class="kpi-sub">$0.0927/1M blended · 82.9% util beats $0.20 HF Router</div>
+          <div class="kpi-label">AWQ4 $/1M Out at 100% Util</div>
+          <div class="kpi-sub">$0.0927/1M blended · 82.9% out / 46.3% blended vs $0.20</div>
         </div>
         <div class="card kpi-card" style="border-top-color:var(--fail);">
-          <div class="kpi-val" data-count-target="15.5" data-prefix="" data-suffix="×" data-decimals="1">15.5×</div>
-          <div class="kpi-label">In-vLLM Overload TTFT Cut</div>
-          <div class="kpi-sub">7,469.1 → 482.6 ms (wait Q 48 → 0; ~2.9× client-obs.*)</div>
+          <div class="kpi-val" data-count-target="2.9" data-prefix="~" data-suffix="×" data-decimals="1">~2.9×</div>
+          <div class="kpi-label">Admitted Client TTFT p95 Cut†</div>
+          <div class="kpi-sub">7,469.1 ms → ~2.6 s (62.5% rejected · 482.6 ms in-vLLM)</div>
         </div>
+      </div>
+
+      <div class="footnote" style="margin-top:0.75rem;">
+        <strong>†c=64 admission timing note:</strong> In the bounded arm, 24 of 64 requests were admitted (16 in Wave 1 + 8 queued for Wave 2) and 40 were rejected at admission. In-vLLM service TTFT p95 was <strong>482.6 ms</strong> (Wave 1, <code>peak_waiting_reqs = 0</code>); the 8 Wave-2 requests waited ~2.35 s at the gate and then saw ~0.25 s in-vLLM TTFT (8-request prefill), yielding a reconstructed client-observed TTFT p95 of <strong>~2.6 s</strong> (~2.9× lower than the 7,469.1 ms ungated baseline). Full breakdown in <a href="#workbench" style="color:var(--indigo);">§03</a>.
       </div>
 
       <!-- DARK INK PIPELINE BAR -->
@@ -109,77 +112,93 @@
         <span class="pipe-arrow" aria-hidden="true">→</span>
         <div class="pipe-step"><span class="pipe-num">03</span>vLLM Continuous Batching Engine</div>
         <span class="pipe-arrow" aria-hidden="true">→</span>
-        <div class="pipe-step"><span class="pipe-num">04</span>PagedAttention KV Blocks (20.24 GiB)</div>
+        <div class="pipe-step"><span class="pipe-num">04</span>PagedAttention KV Pool (4.69 → 13.61 GiB)</div>
         <span class="pipe-arrow" aria-hidden="true">→</span>
-        <div class="pipe-step"><span class="pipe-num">05</span>Break-Even &amp; Telemetry Ledger</div>
+        <div class="pipe-step"><span class="pipe-num">05</span>Cost Model &amp; Metrics</div>
+      </div>
+
+      <!-- GLOSSARY STRIP -->
+      <div class="glossary-strip" aria-label="Key terms and metric definitions">
+        <div class="glossary-title">Metrics &amp; Terms Used on This Page</div>
+        <div class="glossary-grid">
+          <div><strong>TTFT</strong> — Time to First Token (prompt prefill + queue wait).</div>
+          <div><strong>TPOT</strong> — Time Per Output Token (mean decode step latency per token).</div>
+          <div><strong>ITL / E2E</strong> — Inter-Token Latency between SSE chunks; End-to-End request time.</div>
+          <div><strong>c</strong> — Concurrent in-flight client streams sent in parallel.</div>
+          <div><strong>BF16 / AWQ 4-bit</strong> — 16-bit bfloat weights vs. 4-bit Activation-Aware Weight Quantization.</div>
+          <div><strong>GQA / PagedAttention</strong> — Grouped-Query Attention (shared KV heads); fixed-size 16-token KV pages.</div>
+          <div><strong>u*</strong> — Minimum sustained GPU utilization (%) to match a hosted API price.</div>
+          <div><strong>N+1 HA</strong> — Running 2× GPUs so one failure leaves full capacity (doubles hourly spend).</div>
+          <div><strong>full-2k seq</strong> — A sequence occupying the full <code>--max-model-len 2048</code> context window.</div>
+        </div>
       </div>
 
       <!-- 2-COLUMN WITHOUT VS WITH STORY GRID -->
       <div class="story-grid">
         <div class="card" style="border-top:5px solid var(--fail);">
           <span class="tag tag-fail" style="margin-bottom:0.45rem;">Without Quantization &amp; Admission Control</span>
-          <h3 style="font-size:1.03rem;margin-bottom:0.4rem;">BF16 saturates GDDR6 bandwidth and unbounded queues blow up TTFT to 7.5s</h3>
+          <h3 style="font-size:1.03rem;margin-bottom:0.4rem;">BF16 decode is bandwidth-bound; an ungated burst pushes TTFT p95 to 7.5 s</h3>
           <p class="serif" style="font-size:0.97rem;color:var(--ink-muted);line-height:1.58;">
-            Serving unquantized BF16 on an A10G locks <span class="mono" style="font-size:0.77rem;">14.28 GiB</span> in static weights, caps full-context concurrency at <span class="mono" style="font-size:0.77rem;">40</span> sequences, and yields <span class="mono" style="font-size:0.77rem;">$0.3503/1M out</span> even at 100% utilization (never beating <span class="mono" style="font-size:0.77rem;">$0.20/1M</span> serverless APIs). Under a <span class="mono" style="font-size:0.77rem;">c=64</span> burst against <span class="mono" style="font-size:0.77rem;">max-num-seqs=16</span>, an unbounded proxy stacks <span class="mono" style="font-size:0.77rem;">48</span> requests in vLLM's wait queue, driving TTFT p95 to <span class="mono" style="font-size:0.77rem;">7,469.1 ms</span>.
+            Serving unquantized BF16 on an A10G locks <span class="mono" style="font-size:0.77rem;">14.28 GiB</span> in static weights, caps full-context concurrency at <span class="mono" style="font-size:0.77rem;">40</span> sequences, and yields <span class="mono" style="font-size:0.77rem;">$0.3503/1M out</span> even at 100% utilization (above <span class="mono" style="font-size:0.77rem;">$0.20/1M</span> serverless APIs). Under a <span class="mono" style="font-size:0.77rem;">c=64</span> burst against <span class="mono" style="font-size:0.77rem;">max-num-seqs=16</span>, an ungated proxy queues <span class="mono" style="font-size:0.77rem;">48</span> requests inside vLLM so the 64 requests drain in 4 serial waves, pushing TTFT p95 to <span class="mono" style="font-size:0.77rem;">7,469.1 ms</span>.
           </p>
         </div>
         <div class="card" style="border-top:5px solid var(--pass);">
           <span class="tag tag-pass" style="margin-bottom:0.45rem;">With AWQ 4-bit + Two-Knob Control</span>
-          <h3 style="font-size:1.03rem;margin-bottom:0.4rem;">3.02× KV capacity, 1,675 tok/s at c=32, and bounded latency under saturation</h3>
+          <h3 style="font-size:1.03rem;margin-bottom:0.4rem;">3.02× KV token capacity, 1,675 tok/s at c=32, and bounded burst latency</h3>
           <p class="serif" style="font-size:0.97rem;color:var(--ink-muted);line-height:1.58;">
-            AWQ 4-bit shrinks weights to <span class="mono" style="font-size:0.77rem;">5.28 GiB</span>, unlocking <span class="mono" style="font-size:0.77rem;">13.61 GiB</span> (<span class="mono" style="font-size:0.77rem;">250,880</span> KV tokens / <span class="mono" style="font-size:0.77rem;">122</span> full-2k seqs) and <span class="mono" style="font-size:0.77rem;">1,675.3 tok/s</span> (<span class="mono" style="font-size:0.77rem;">$0.1658/1M out</span>). Pairing <span class="mono" style="font-size:0.77rem;">max-num-seqs</span> (TPOT knob) with bounded admission (<span class="mono" style="font-size:0.77rem;">HTTP 429</span> fast-shed) holds vLLM's wait queue at <span class="mono" style="font-size:0.77rem;">0</span> and in-vLLM TTFT p95 at <span class="mono" style="font-size:0.77rem;">482.6 ms</span>.
+            AWQ 4-bit shrinks weights to <span class="mono" style="font-size:0.77rem;">5.28 GiB</span>, expanding the KV pool by <span class="mono" style="font-size:0.77rem;">8.92 GiB</span> (<span class="mono" style="font-size:0.77rem;">13.61 GiB</span> total, <span class="mono" style="font-size:0.77rem;">250,880</span> KV tokens / <span class="mono" style="font-size:0.77rem;">122</span> full-2k seqs) and lifting <span class="mono" style="font-size:0.77rem;">c=32</span> output to <span class="mono" style="font-size:0.77rem;">1,675.3 tok/s</span> (<span class="mono" style="font-size:0.77rem;">$0.1658/1M out</span>). Pairing <span class="mono" style="font-size:0.77rem;">max-num-seqs=16</span> with a bounded admission gate keeps vLLM's wait queue at <span class="mono" style="font-size:0.77rem;">0</span> and holds client-observed TTFT p95 to <span class="mono" style="font-size:0.77rem;">~2.6 s</span> for admitted work (in-vLLM <span class="mono" style="font-size:0.77rem;">482.6 ms</span>) by rejecting excess load early.
           </p>
         </div>
       </div>
     </section>
 
-    <!-- §01 PROBLEM -->
+    <!-- §01 BOTTLENECKS -->
     <section class="section" id="problem">
       <div class="section-kicker">§01 · Why Naive Self-Hosted LLM Serving Underperforms</div>
-      <h2>Three GPU inference bottlenecks exposed by real A10G telemetry</h2>
+      <h2>Three bottlenecks on a 24 GB A10G</h2>
       <p class="section-intro">
-        Moving an open-weight 7B model off hosted APIs onto a 24 GB cloud GPU fails in predictable ways if you ignore memory-bandwidth rooflines, queue theory, and sustained utilization math.
+        Moving an open-weight 7B model off hosted APIs onto a 24 GB cloud GPU hits three predictable constraints: GDDR6 memory bandwidth, queueing under bursts, and fixed hourly idle cost.
       </p>
       <div class="grid-3">
         <div class="problem-card" style="border-top-color:var(--indigo);">
           <div>
             <span class="tag tag-indigo">Bottleneck 01 · GDDR6 Roofline</span>
             <h3>Memory-Bound Decode &amp; Tight KV Ceiling</h3>
-            <p>Each autoregressive token streams static model weights over the A10G's 600 GB/s GDDR6 bus. BF16's 14.28 GiB weights cap c=1 decode at 30.5 tok/s (78% BW util) and leave only 4.69 GiB for PagedAttention KV blocks (40 full-2k-ctx sequences).</p>
+            <p>Each decode step streams static model weights over the A10G's 600 GB/s GDDR6 bus. BF16 streams ~14.24 GB/token (excluding the indexed embedding table), capping c=1 decode at 30.5 tok/s (~72% bandwidth efficiency) and leaving 4.69 GiB for PagedAttention KV blocks (40 full-2k sequences).</p>
           </div>
-          <div class="problem-stat">AWQ4 fix: 5.28 GiB weights · 93.6 tok/s (3.07×) · 122 full-2k seqs</div>
+          <div class="problem-stat">AWQ4: 5.28 GiB weights · 93.6 tok/s at c=1 (3.07×) · 122 full-2k seqs</div>
         </div>
         <div class="problem-card" style="border-top-color:var(--fail);">
           <div>
-            <span class="tag tag-fail">Bottleneck 02 · Queue Collapse</span>
+            <span class="tag tag-fail">Bottleneck 02 · Burst Queueing</span>
             <h3>Two-Knob Saturation Trade-Off</h3>
-            <p>Raising <code>max-num-seqs=64</code> absorbs a c=64 burst (1,890.5 tok/s) but slows decode TPOT 2.27× (11.75 → 26.72 ms). Capping <code>max-num-seqs=16</code> protects TPOT, but without admission shedding, 48 requests pile into vLLM's queue for 7.47 seconds.</p>
+            <p>Raising <code>--max-num-seqs 64</code> absorbs a c=64 burst at 1,890.5 tok/s aggregate, but stretches decode TPOT 2.27× (11.75 → 26.72 ms/tok; 85 → 37 tok/s/user). Capping <code>--max-num-seqs 16</code> preserves 11.8 ms TPOT, but without admission control 48 requests wait inside vLLM while all 64 drain in four waves (TTFT p95 7.47 s).</p>
           </div>
-          <div class="problem-stat">Gate fix: 40/64 fast-shed 429 · vLLM wait Q = 0 · 482.6 ms in-vLLM TTFT</div>
+          <div class="problem-stat">Gate (16+8): 40/64 rejected · vLLM wait Q = 0 · ~2.6 s client TTFT (482.6 ms in-vLLM)</div>
         </div>
         <div class="problem-card" style="border-top-color:var(--amber);">
           <div>
-            <span class="tag tag-amber">Bottleneck 03 · Utilization Trap</span>
+            <span class="tag tag-amber">Bottleneck 03 · Idle Cost</span>
             <h3>Fixed Hourly Rent vs. Pay-Per-Token APIs</h3>
-            <p>A $1.00/hr A10G costs $730/mo whether busy or idle. At 10% average utilization, AWQ4 costs $1.6581/1M output tokens (8.3× pricier than $0.20 HF Router). Adding a second N+1 HA replica doubles required utilization to 165.8% (output-only).</p>
+            <p>A $1.00/hr A10G costs $730/mo whether busy or idle. At 10% sustained utilization, AWQ4 costs $1.6581/1M output tokens (8.3× above $0.20 HF Router). With a second replica for N+1 failover ($1,460/mo), there is no break-even against $0.20–$0.22 APIs on an output-only basis.</p>
           </div>
-          <div class="problem-stat">Honest math: 82.9% out / 46.3% blended vs $0.20 (42.1% vs $0.22)</div>
+          <div class="problem-stat">Break-even: 82.9% output-only / 46.3% blended vs $0.20 (42.1% vs $0.22)</div>
         </div>
       </div>
     </section>
 
-    <!-- §02 ANIMATED GPU FLOW & ARCHITECTURE (2-TAB VIEWER) -->
+    <!-- §02 GPU & SCHEDULER INTERNALS (2-TAB VIEWER + SYNCHRONIZED DEEP-DIVE) -->
     <section class="section" id="architecture">
-      <div class="section-kicker">§02 · Interactive Animated A10G Flow &amp; Excalidraw Architecture</div>
+      <div class="section-kicker">§02 · How the GPU and Scheduler Behave</div>
       <h2>Inside the NVIDIA A10G: PagedAttention memory, decode speed, and c=64 shedding</h2>
       <p class="section-intro">
-        Switch between the live animated GPU &amp; scheduler visualizer (driven by exact A10G measurements from <code>results.json</code>) and the zoomable Excalidraw system blueprint.
+        Inspect the GPU memory layout and batch scheduler driven by the A10G measurements in <code>./data/results.json</code>, with a step-by-step walkthrough below each mode and the full system diagram in Tab 2.
       </p>
 
       <div class="arch-toolbar">
         <div class="tab-group" role="tablist" aria-label="Architecture viewer tabs">
-          <button type="button" class="tab-btn active" id="tab-flow" role="tab" aria-selected="true" aria-controls="panel-flow">Tab 1 · Inside the NVIDIA A10G (Animated)</button>
-          <button type="button" class="tab-btn" id="tab-excal" role="tab" aria-selected="false" aria-controls="panel-excal">Tab 2 · Excalidraw Architecture (./architecture.svg)</button>
+          <button type="button" class="tab-btn active" id="tab-flow" role="tab" aria-selected="true" aria-controls="panel-flow">GPU Memory &amp; Scheduler</button>
+          <button type="button" class="tab-btn" id="tab-excal" role="tab" aria-selected="false" aria-controls="panel-excal">System Diagram</button>
         </div>
         <div id="excal-controls" class="hidden" style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
           <button type="button" class="btn btn-secondary" id="zoom-out">Zoom Out</button>
@@ -192,12 +211,12 @@
         </div>
       </div>
 
-      <!-- TAB 1: INTERACTIVE ANIMATED GPU FLOW -->
+      <!-- TAB 1: GPU MEMORY & SCHEDULER -->
       <div id="panel-flow" role="tabpanel" aria-labelledby="tab-flow">
         <div class="flow-subbar">
           <div class="tab-group" role="group" aria-label="GPU flow animation scenario">
             <button type="button" class="tab-btn active" id="mode-quant" aria-pressed="true">Mode A: BF16 vs. AWQ 4-bit Memory &amp; Decode Speed (c=32)</button>
-            <button type="button" class="tab-btn" id="mode-overload" aria-pressed="false">Mode B: c=64 Overload — Unbounded Queue (7,469ms) vs. Bounded Admission (482.6ms)</button>
+            <button type="button" class="tab-btn" id="mode-overload" aria-pressed="false">Mode B: c=64 Burst — Ungated Queue (7,469 ms) vs. Admission Gate (~2.6 s client / 482.6 ms in-vLLM)</button>
           </div>
           <span class="mono" style="font-size:0.68rem;color:var(--ink-muted);" id="flow-status-readout">
             A10G Budget: 0.90 × 23,028 MiB = 20.24 GiB · 600 GB/s GDDR6
@@ -206,25 +225,249 @@
         <div class="arch-viewport">
           <div id="gpu-flow-svg" class="flow-svg-host"></div>
         </div>
+
+        <!-- SYNCHRONIZED STEP-BY-STEP MECHANISM DEEP-DIVE PANEL -->
+        <div class="flow-deepdive" id="flow-deepdive" aria-live="polite">
+          <!-- MODE A EXPLANATION -->
+          <div id="deepdive-quant">
+            <div class="deepdive-head">
+              <div>
+                <span class="tag tag-indigo" style="margin-bottom:0.35rem;">Mode A Walkthrough · Memory Roofline, Batching &amp; PagedAttention</span>
+                <h3>How the GPU &amp; Scheduler Handle Mode A: BF16 vs. AWQ 4-bit</h3>
+              </div>
+              <span class="mono" style="font-size:0.69rem;color:var(--ink-muted);">Qwen2.5-7B · 28 layers · 28 Q heads / 4 KV heads (GQA)</span>
+            </div>
+
+            <div class="deepdive-steps">
+              <!-- Step 1: Bandwidth Roofline -->
+              <div class="step-box">
+                <span class="tag tag-indigo" style="align-self:flex-start;">Step 1 · GDDR6 Roofline (c=1)</span>
+                <h4>Why single-stream decode jumps 3.07×</h4>
+                <p>
+                  Each decode step multiplies one token's activations through every linear layer, streaming the model's weight matrices over the A10G's <strong>600 GB/s</strong> GDDR6 bus. The input embedding table (<code>152,064 × 3,584 × 2 B = 1.09 GB</code>) is indexed rather than streamed—only one row is read per token—while the untied LM head is streamed.
+                </p>
+                <div class="step-eq">
+                  BF16: 14.28 GiB (15.33 GB) − 1.09 GB emb = <strong>14.24 GB streamed</strong><br />
+                  Ceiling: 600 ÷ 14.24 = 42.1 tok/s · Measured: <strong>30.5 tok/s (~72% BW)</strong><br />
+                  AWQ4: 5.28 GiB (5.67 GB) − 1.09 GB emb = <strong>4.58 GB streamed</strong><br />
+                  Ceiling: 600 ÷ 4.58 = 131.0 tok/s · Measured: <strong>93.6 tok/s (~71% BW)</strong>
+                </div>
+                <p>
+                  The <strong>3.11×</strong> streamed-byte ratio (<code>14.24 ÷ 4.58</code>) is consistent with both the <strong>3.11×</strong> decode step speedup (TPOT <code>32.61 → 10.47 ms</code>) and the <strong>3.07×</strong> c=1 output rate—resolving why c=1 speedup exceeds the 2.70× raw VRAM weight ratio.
+                </p>
+              </div>
+
+              <!-- Step 2: Continuous Batching & 3.07x -> 2.11x -->
+              <div class="step-box">
+                <span class="tag tag-pass" style="align-self:flex-start;">Step 2 · Continuous Batching (c=32)</span>
+                <h4>Why 3.07× at c=1 narrows to 2.11× at c=32</h4>
+                <p>
+                  With continuous batching, vLLM joins new requests at any step boundary and reads model weights <em>once per step</em> for the entire batch—lifting BF16 aggregate output <strong>26×</strong> (<code>30.5 → 792.9 tok/s</code>) while adding only 2.5 ms to TPOT.
+                </p>
+                <table class="mini-table">
+                  <thead>
+                    <tr>
+                      <th>Config</th>
+                      <th class="num">c=1 TPOT</th>
+                      <th class="num">c=32 TPOT</th>
+                      <th class="num">Delta</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>BF16</strong></td>
+                      <td class="num">32.61 ms</td>
+                      <td class="num">35.09 ms</td>
+                      <td class="num">+2.48 ms (+8%)</td>
+                    </tr>
+                    <tr>
+                      <td><strong>AWQ4</strong></td>
+                      <td class="num">10.47 ms</td>
+                      <td class="num">14.43 ms</td>
+                      <td class="num">+3.96 ms (+38%)</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <p>
+                  Per-sequence attention, KV reads, sampling, and Python scheduling add a similar ~2.5–4.0 ms to both configs at <code>c=32</code>. That overhead is 38% of AWQ4's shorter step vs. 8% of BF16's, trimming decode-only speedup to <strong>2.43×</strong> (<code>35.09 ÷ 14.43</code>). Compute-bound prefill (~4.6k prompt tok/s on both; TTFT p50 721 ms AWQ4 / 806 ms BF16, p95 947 / 1,012 ms) occupies a larger share of AWQ4's 3.06 s wall time, bringing aggregate output speedup to <strong>2.11×</strong>.
+                </p>
+              </div>
+
+              <!-- Step 3: GQA & PagedAttention KV Math -->
+              <div class="step-box">
+                <span class="tag tag-amber" style="align-self:flex-start;">Step 3 · PagedAttention &amp; GQA KV Math</span>
+                <h4>How -9.00 GiB of weights yields 3.02× KV tokens</h4>
+                <ol>
+                  <li>vLLM reserves <code>0.90 × 23,028 MiB = 20.24 GiB</code> at startup (<code>~19.3 GiB</code> idle in <code>nvidia-smi</code>).</li>
+                  <li>Weights load first (<code>14.28</code> vs <code>5.28 GiB</code>), CUDA graphs/activations take <code>~1.27–1.35 GiB</code>, and the remaining <strong>4.69 GiB</strong> vs <strong>13.61 GiB</strong> (<code>+8.92 GiB</code>, 2.90× bytes) becomes 16-token KV pages.</li>
+                  <li>Qwen2.5-7B uses Grouped-Query Attention (28 query heads sharing 4 KV heads, 7× smaller than MHA):</li>
+                </ol>
+                <div class="step-eq">
+                  28 layers × 2 (K,V) × 4 KV heads × 128 dim × 2 B = <strong>57,344 B = 56.0 KiB/tok</strong><br />
+                  vLLM startup log: <strong>82,944 tok</strong> (5,184 blocks · 40 full-2k seqs) → <strong>250,880 tok</strong> (15,680 blocks · 122 full-2k seqs) = <strong>3.02× KV tokens</strong>
+                </div>
+                <p>
+                  Raw division (<code>4.69 GiB ÷ 56 KiB = 87.8k</code>; <code>13.61 GiB ÷ 56 KiB = 254.8k</code>) sits 5.9% / 1.6% above the logged token ceilings—a roughly fixed ~0.2–0.3 GiB that vLLM does not convert into KV pages. In this short-prompt run (~286 tok/seq), peak KV hit only 12.4% / 4.1% in the sweep (0 preemptions); the 3.02× token headroom matters for long-context RAG or &gt;40-way concurrency.
+                </p>
+              </div>
+            </div>
+
+            <div class="deepdive-code-grid">
+              <div>
+                <div class="code-card-label">
+                  <span>Config A · BF16 Baseline (<code>scripts/run_vllm_gpu_bench.py</code>)</span>
+                  <span>Weights 14.28 GiB · KV 82,944 tok</span>
+                </div>
+                <pre class="code-panel"><code># 16-bit weights · 2,048-tok max context · 20.24 GiB VRAM pool
+# --no-enable-prefix-caching keeps shared prompt templates from inflating TTFT
+vllm serve Qwen/Qwen2.5-7B-Instruct \
+  --dtype bfloat16 \
+  --max-model-len 2048 \
+  --gpu-memory-utilization 0.90 \
+  --max-num-seqs 64 \
+  --no-enable-prefix-caching</code></pre>
+              </div>
+              <div>
+                <div class="code-card-label">
+                  <span>Config B · AWQ 4-bit (<code>scripts/run_vllm_gpu_bench.py</code>)</span>
+                  <span>Weights 5.28 GiB · KV 250,880 tok</span>
+                </div>
+                <pre class="code-panel"><code># FP16 activations + 4-bit AWQ weights · identical 20.24 GiB VRAM pool
+# Identical scheduler cap (64) &amp; context ceiling (2,048 -> 122 full-2k seqs)
+vllm serve Qwen/Qwen2.5-7B-Instruct-AWQ \
+  --dtype float16 \
+  --max-model-len 2048 \
+  --gpu-memory-utilization 0.90 \
+  --max-num-seqs 64 \
+  --no-enable-prefix-caching</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- MODE B EXPLANATION -->
+          <div id="deepdive-overload" class="hidden">
+            <div class="deepdive-head">
+              <div>
+                <span class="tag tag-fail" style="margin-bottom:0.35rem;">Mode B Walkthrough · Two-Knob Saturation &amp; Admission Control</span>
+                <h3>How the GPU &amp; Scheduler Handle Mode B: c=64 Simultaneous Burst</h3>
+              </div>
+              <span class="mono" style="font-size:0.69rem;color:var(--ink-muted);">64 arrivals at t=0 · 126 prompt tok + 160 output tok each</span>
+            </div>
+
+            <div class="deepdive-steps">
+              <!-- Step 1: What --max-num-seqs controls -->
+              <div class="step-box">
+                <span class="tag tag-indigo" style="align-self:flex-start;">Step 1 · The TPOT Knob (--max-num-seqs)</span>
+                <h4>Why max-num-seqs=64 hits 1,890 tok/s but slows users 2.27×</h4>
+                <p>
+                  <code>--max-num-seqs</code> caps how many sequences share one decode step. Any arrival above that limit waits in vLLM's internal queue (<code>vllm:num_requests_waiting</code>) with no deadline and no rejection.
+                </p>
+                <div class="step-eq">
+                  max-num-seqs=16: 16 tok / 11.75 ms = 1.36 tok/ms (<strong>85 tok/s/user</strong>)<br />
+                  max-num-seqs=64: 64 tok / 26.72 ms = 2.40 tok/ms (<strong>37 tok/s/user</strong>)<br />
+                  Prefill 64×126 = 8,064 tok ÷ ~4.6k/s ≈ 1.75 s + ~0.2 s scheduling &amp; first step → <strong>TTFT p95 1,945.9 ms</strong>
+                </div>
+                <p>
+                  Allowing all 64 into one batch delivers the highest aggregate throughput (<strong>1,890.5 tok/s</strong>, 1.76× higher decode rate per step), but per-user decode slows <strong>2.27×</strong> because 64 sequences share the compute and attention bandwidth of each step.
+                </p>
+              </div>
+
+              <!-- Step 2: Deriving 2.35s waves and 7,469 ms -->
+              <div class="step-box">
+                <span class="tag tag-fail" style="align-self:flex-start;">Step 2 · Why Ungated Queueing Hits 7,469 ms</span>
+                <h4>Deriving the 2.35 s wave &amp; 4-wave pile-up</h4>
+                <p>
+                  At <code>--max-num-seqs 16</code>, per-user TPOT stays fast (<code>11.78 ms</code>), but 64 simultaneous requests exceed the 16-slot GPU batch by 4×. Because every prompt generates exactly <code>max_tokens=160</code>, all 16 requests in a batch finish on the same step (variable lengths would free slots one at a time):
+                </p>
+                <div class="step-eq">
+                  1 wave ≈ prefill (<strong>0.48 s</strong> measured Wave-1 TTFT; 16×126 ÷ 4.6k ≈ 0.44 s compute) + decode (160×11.78 ms = <strong>1.88 s</strong>) ≈ <strong>2.35 s</strong><br />
+                  Wave 4 TTFT ≈ 3 × 2.35 s (<strong>7.05 s</strong> wait) + 0.44 s prefill ≈ <strong>7.49 s</strong> (measured p95 <strong>7,469.1 ms</strong>)<br />
+                  Wave 4 E2E ≈ 4 × 2.35 s ≈ <strong>9.4 s</strong> (measured p95 <strong>9,333.8 ms</strong>; wall 9.393 s; peak waiting = 48)
+                </div>
+                <p>
+                  Wave 4 is the final 25% of requests (indices 49–64), so its arrival-to-first-token time sets <strong>TTFT p95 = 7,469.1 ms</strong>.
+                </p>
+              </div>
+
+              <!-- Step 3: Step-by-step Admission Gate Mechanics -->
+              <div class="step-box">
+                <span class="tag tag-pass" style="align-self:flex-start;">Step 3 · The TTFT Knob (Admission Gate)</span>
+                <h4>How max_inflight=16 + max_queue=8 sheds 40 of 64</h4>
+                <ol>
+                  <li>64 requests arrive at <code>t = 0</code>; gate capacity is <code>16 + 8 = 24</code>.</li>
+                  <li>Requests 1–16 acquire <code>_exec_sem(16)</code> and enter vLLM (Wave 1).</li>
+                  <li>Requests 17–24 wait in the gate's bounded queue (Wave 2).</li>
+                  <li>Requests 25–64 (40 total, 62.5%) are rejected immediately—vLLM never sees more than 16, holding <code>vllm:num_requests_waiting = 0</code>.</li>
+                  <li>At <code>t ≈ 2.35 s</code>, Wave 1 finishes and the 8 queued requests run in Wave 2 (~2.0 s, smaller batch), ending at <code>wall_s = 4.349 s</code>.</li>
+                </ol>
+                <p>
+                  <strong>The trade-off:</strong> an admission gate adds zero GPU capacity—it serves 24 requests with bounded latency and pushes 40 back to client retry/fallback. Set <code>Retry-After: 3</code> (≈ one wave, since 1 s lands mid-wave and fails again) and set <code>max_queue=0</code> if client-observed TTFT must stay ≤ 483 ms.
+                </p>
+              </div>
+            </div>
+
+            <div class="deepdive-code-grid">
+              <div>
+                <div class="code-card-label">
+                  <span>Admission Controller (<code>src/vllm_bench/admission.py</code>)</span>
+                  <span>max_inflight=16, max_queue=8</span>
+                </div>
+                <pre class="code-panel"><code>async with self._lock:
+    if self._in_system >= self._capacity:  # 16 + 8 = 24
+        self.shed_total += 1
+        raise AdmissionRejectedError(
+            retry_after_s=self.retry_after_s,
+            reason=f"capacity_reached ({self._in_system}/{self._capacity})",
+        )
+    self._in_system += 1
+await asyncio.wait_for(self._exec_sem.acquire(), timeout=self.queue_timeout_s)</code></pre>
+              </div>
+              <div>
+                <div class="code-card-label">
+                  <span>FastAPI Streaming Guard (<code>src/vllm_bench/gateway.py</code>)</span>
+                  <span>429 before SSE headers commit</span>
+                </div>
+                <pre class="code-panel"><code># Acquire slot BEFORE returning StreamingResponse so HTTP 429 fires immediately
+ctx = controller.acquire()
+try:
+    queue_wait_ms = await ctx.__aenter__()
+except AdmissionRejectedError as exc:
+    return JSONResponse(
+        status_code=429,
+        headers={"Retry-After": str(exc.retry_after_s)},
+        content={"error": {"type": "rate_limit_shed", "message": exc.reason}},
+    )</code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <!-- TAB 2: ZOOMABLE EXCALIDRAW ARCHITECTURE -->
+      <!-- TAB 2: ZOOMABLE SYSTEM DIAGRAM -->
       <div id="panel-excal" class="hidden" role="tabpanel" aria-labelledby="tab-excal">
         <div class="arch-viewport excal-viewport">
-          <img id="diagram-img" class="arch-img" src="./architecture.svg" alt="Self-hosted vLLM inference stack Excalidraw architecture showing SSE streaming path and c=64 admission shedding" />
+          <img id="diagram-img" class="arch-img" src="./architecture.svg" alt="Self-hosted vLLM inference stack system diagram showing SSE streaming path and c=64 admission shedding" />
         </div>
       </div>
     </section>
 
-    <!-- §03 INTERACTIVE BREAK-EVEN & OVERLOAD WORKBENCH -->
+    <!-- §03 COST MODEL & OVERLOAD WORKBENCH -->
     <section class="section" id="workbench">
-      <div class="section-kicker">§03 · Utilization Break-Even &amp; Overload Control Workbench</div>
-      <h2>When does a $1.00/hr A10G actually beat pay-per-token hosted APIs?</h2>
+      <div class="section-kicker">§03 · Utilization Break-Even &amp; Overload Control</div>
+      <h2>When does a $1.00/hr A10G beat pay-per-token hosted APIs?</h2>
       <p class="section-intro">
-        Drag sustained GPU utilization from 5% to 100% using the real measured A10G c=32 throughput (<code>792.9</code> BF16 vs. <code>1,675.3</code> AWQ4 output tok/s; <code>2,996.8</code> blended total tok/s) to see the exact break-even crossing against HF Router, Bedrock Llama 8B, and Bedrock Claude 3 Haiku.
+        Sustained utilization <code>u</code> is the fraction of wall-clock time the GPU runs at its <code>c=32</code> peak throughput (<code>792.9</code> BF16 vs. <code>1,675.3</code> AWQ4 output tok/s; <code>2,996.8</code> AWQ4 blended total tok/s). Reaching <code>u = 82.9%</code> means averaging <code>1,389</code> output tok/s around the clock; traffic at lower concurrency earns fewer tokens per GPU-second.
       </p>
 
       <div class="card">
+        <div class="formula-bar" aria-label="Unit economics equations">
+          <span><strong>$/1M tokens</strong> = (hourly ÷ 3,600) × (10⁶ ÷ (peak_tok/s × u))</span>
+          <span class="muted">·</span>
+          <span><strong>Break-even u*</strong> = cost_at_100% ÷ hosted_price</span>
+          <span class="muted">·</span>
+          <span class="muted">Cost falls as 1/u</span>
+        </div>
+
         <div class="wb-controls-grid">
           <!-- Utilization Slider (Primary) -->
           <div class="control-box" style="border-top:4px solid var(--indigo);">
@@ -235,9 +478,9 @@
             <input type="range" id="input-util" min="5" max="100" step="1" value="60" />
             <div class="chip-row" role="group" aria-label="Utilization presets">
               <button type="button" class="chip-btn" data-util="15">15% (Spiky)</button>
-              <button type="button" class="chip-btn" data-util="47">47% (Blended $0.20 BE)</button>
+              <button type="button" class="chip-btn" data-util="47" data-set-blended="true">47% (Blended $0.20 BE)</button>
               <button type="button" class="chip-btn" data-util="60">60% (Diurnal Peak)</button>
-              <button type="button" class="chip-btn" data-util="83">83% (HF Out BE)</button>
+              <button type="button" class="chip-btn" data-util="83" data-set-blended="false">83% (Out-Only $0.20 BE)</button>
               <button type="button" class="chip-btn" data-util="100">100% (Saturated)</button>
             </div>
           </div>
@@ -267,7 +510,7 @@
             <div class="chip-row" role="group" aria-label="Hosted API price presets">
               <button type="button" class="chip-btn" data-hosted-rate="0.20">HF Router ($0.20)</button>
               <button type="button" class="chip-btn" data-hosted-rate="0.22">Bedrock Llama 8B ($0.22)</button>
-              <button type="button" class="chip-btn" data-hosted-rate="1.25">Bedrock Haiku ($1.25*)</button>
+              <button type="button" class="chip-btn" data-hosted-rate="1.25">Bedrock Haiku ($1.25‡)</button>
             </div>
             <div class="chip-row" style="margin-top:0.2rem;" role="group" aria-label="Billing basis and HA replicas">
               <button type="button" class="chip-btn" id="toggle-basis" aria-pressed="false">Basis: Output-Only</button>
@@ -276,14 +519,14 @@
           </div>
         </div>
 
-        <!-- LIVE VERDICT STRIP FOR 3 HOSTED BENCHMARKS -->
+        <!-- COMPARATOR VERDICT STRIP -->
         <div class="verdict-strip" id="verdict-strip"></div>
 
         <!-- LOG-SCALE 1/u CURVE + SENSITIVITY TABLE -->
         <div class="wb-main-grid">
           <div class="chart-frame">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.45rem;">
-              <h3 id="be-chart-title" style="font-size:0.88rem;">$/1M Output Tokens vs. Sustained Utilization (Log Y-Axis)</h3>
+              <h3 id="be-chart-title" style="font-size:0.88rem;">$/1M Output Tokens vs. Sustained Utilization (Cost Falls as 1/u)</h3>
               <span class="mono" id="be-monthly-cost" style="font-size:0.68rem;color:var(--ink-muted);">$730/mo (1× A10G)</span>
             </div>
             <div id="chart-breakeven"></div>
@@ -297,7 +540,7 @@
                   <th class="num">BF16 $/1M</th>
                   <th class="num">AWQ4 $/1M</th>
                   <th class="num">Hosted</th>
-                  <th>Winner</th>
+                  <th>Lower Cost</th>
                 </tr>
               </thead>
               <tbody></tbody>
@@ -306,7 +549,7 @@
         </div>
 
         <div class="footnote">
-          <strong>Economics Honesty:</strong> Output-only pricing is conservative because hosted APIs also bill prompt tokens—switch to <strong>Blended In+Out</strong> (2,996.8 total tok/s) to see single-GPU AWQ4 cross $0.22/1M at <strong>42.1%</strong>. Toggle <strong>2× N+1 HA Failover</strong> to see failover redundancy double required utilization (82.9% → 165.8%). *Bedrock Claude 3 Haiku ($1.25/1M) is a proprietary-tier pricing reference, not a quality-equivalent comparator for a 4-bit 7B model.
+          <strong>Billing basis.</strong> Hosted APIs bill prompt tokens too, so output-only overstates self-hosted cost. On a <strong>Blended In+Out</strong> basis (<code>2,996.8</code> total tok/s), single-GPU AWQ4 crosses $0.20/1M at <strong>46.3%</strong> and $0.22/1M at <strong>42.1%</strong>—assuming equal input/output API pricing and this run's 126:160 prompt-to-output ratio (input-heavy RAG workloads shift further toward self-hosting). Toggling <strong>2× N+1 HA Failover</strong> doubles monthly spend, removing output-only break-even against $0.20–$0.22 APIs. ‡Bedrock Claude 3 Haiku ($1.25/1M output) is a proprietary-tier pricing reference, not a quality-equivalent model for a 4-bit 7B.
         </div>
       </div>
 
@@ -315,7 +558,7 @@
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;margin-bottom:0.9rem;">
           <div>
             <span class="tag tag-fail" style="margin-bottom:0.35rem;">c = 64 Saturation Burst · Two-Knob Control</span>
-            <h3>Lead with <code>max-num-seqs=64</code> (TPOT Knob), then compare Admission Shedding (TTFT Knob)</h3>
+            <h3>Three ways to handle a 64-request burst</h3>
           </div>
         </div>
 
@@ -325,7 +568,7 @@
             <div id="overload-bars-ttft"></div>
           </div>
           <div>
-            <h4 class="mono" style="font-size:0.72rem;text-transform:uppercase;color:var(--ink-muted);margin-bottom:0.55rem;">Decode TPOT p50 (ms/tok — why max-num-seqs=64 isn't free)</h4>
+            <h4 class="mono" style="font-size:0.72rem;text-transform:uppercase;color:var(--ink-muted);margin-bottom:0.55rem;">Decode TPOT p50 (ms/token)</h4>
             <div id="overload-bars-tpot"></div>
           </div>
         </div>
@@ -348,26 +591,47 @@
           </table>
         </div>
 
-        <div class="footnote">
-          <strong>*Measurement Integrity Disclosure (<code>run_vllm_gpu_bench.py:578</code>):</strong> In <code>overload_bounded_admission_c64</code>, the 16-inflight / 8-queue cap ran in-process inside the benchmark harness (recording 40 synthetic <code>429</code> sheds rather than traversing the FastAPI socket) and started the request timer after acquiring <code>exec_sem(16)</code>. Therefore, <strong>482.6 ms (15.5×)</strong> is <em>in-vLLM service TTFT p95</em> (Wave 1 = 16 reqs ≤ 482.9 ms; <code>peak_waiting_reqs = 0</code>). Including the ~2.35 s Wave-1 wait for the 8 queued Wave-2 requests (<code>wall_s = 4.349 s</code>), <strong>reconstructed client-observed TTFT p95 is ~2.6 s (~2.9× reduction vs. 7,469.1 ms; client E2E ~4.3 s)</strong>. Setting <code>max_queue=0</code> would bound client TTFT strictly to Wave 1 (≤ 483 ms), and production <code>Retry-After</code> should match wave duration (<code>3 s</code>, not <code>1 s</code>).
+        <div class="table-wrap timing-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:24%;">How TTFT was timed in Arm C†</th>
+                <th>Details (see <a href="https://github.com/ritwikareddykancharla/self-hosted-vllm-benchmark/blob/main/scripts/run_vllm_gpu_bench.py#L578" target="_blank" rel="noopener" style="color:var(--indigo);">run_vllm_gpu_bench.py#L578</a>)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Timer start &amp; gate location</strong></td>
+                <td>The 16 in-flight / 8 queue cap ran in-process inside the benchmark harness (recording 40 admission rejects without traversing the FastAPI HTTP socket) and started the request timer <em>after</em> acquiring <code>exec_sem(16)</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>What 482.6 ms measures</strong></td>
+                <td><strong>In-vLLM service TTFT p95</strong> across the 24 admitted requests (Wave 1 = 16 reqs ≤ 482.9 ms; <code>vllm:num_requests_waiting</code> peak = <code>0</code>).</td>
+              </tr>
+              <tr>
+                <td><strong>What a client observes</strong></td>
+                <td>The 8 queued Wave-2 requests waited ~2.35 s at the gate for Wave 1 to finish, then saw ~0.25 s in-vLLM TTFT (8-request prefill; <code>wall_s = 4.349 s</code>), giving a reconstructed <strong>client-observed TTFT p95 of ~2.6 s</strong> (~2.9× lower than 7,469.1 ms; client E2E ~4.3 s). Setting <code>max_queue=0</code> bounds client TTFT strictly to Wave 1 (≤ 483 ms), and <code>Retry-After</code> should match one wave (<code>3 s</code>, not <code>1 s</code>).</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
 
-    <!-- §04 LIVE A10G vLLM BENCHMARK -->
+    <!-- §04 CONCURRENCY SWEEP & TRACES -->
     <section class="section" id="benchmark">
-      <div class="section-kicker">§04 · Real NVIDIA A10G Concurrency Sweep &amp; 472-Trace Explorer</div>
-      <h2>Concurrency Sweep (c = 1 to 32), VRAM Partitioning, and Raw SSE Traces</h2>
+      <div class="section-kicker">§04 · NVIDIA A10G Concurrency Sweep &amp; Per-Request Traces</div>
+      <h2>Concurrency Sweep (c = 1 to 32), VRAM Partitioning, and SSE Traces</h2>
       <p class="section-intro">
-        Every metric below is loaded directly from bundled <code>./data/results.json</code> and <code>./data/traces.json</code> recorded on HF Job <code>6b18f04b6c85904311536696</code> (zero synthetic sweep numbers, zero API 404s on CloudFront).
+        All charts and tables below read bundled <code>./data/results.json</code> and <code>./data/traces.json</code> from HF Job <code>6b18f04b6c85904311536696</code> (432 GPU request traces + 40 admission-shed records).
       </p>
 
       <!-- CONCURRENCY SWEEP CARD -->
       <div class="card" style="margin-bottom:1.15rem;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.9rem;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.75rem;">
           <div>
             <h3>BF16 vs. AWQ 4-bit Concurrency Scaling (c = 1, 4, 8, 16, 32)</h3>
-            <p class="mono" style="font-size:0.68rem;color:var(--ink-muted);margin-top:0.2rem;">Solid + Circles = AWQ 4-bit (vLLM AWQ kernel) · Dashed + Squares = BF16 Baseline</p>
+            <p class="mono" style="font-size:0.68rem;color:var(--ink-muted);margin-top:0.2rem;">Solid + Circles = AWQ 4-bit · Dashed + Squares = BF16 Baseline</p>
           </div>
           <div class="tab-group" role="group" aria-label="Latency chart metric selector">
             <button type="button" class="tab-btn active" data-lat-metric="ttft_p95_ms" aria-pressed="true">TTFT p95</button>
@@ -375,6 +639,10 @@
             <button type="button" class="tab-btn" data-lat-metric="tpot_p50_ms" aria-pressed="false">TPOT p50</button>
             <button type="button" class="tab-btn" data-lat-metric="e2e_p95_ms" aria-pressed="false">E2E p95</button>
           </div>
+        </div>
+
+        <div class="reading-guide">
+          <strong>How to read these curves:</strong> Aggregate output throughput scales almost linearly from <code>c=1</code> to <code>c=8</code> because static weight reads are shared across the batch, then begins bending sub-linearly at <code>c=16 → 32</code> (especially on AWQ4, where batch-proportional attention and prefill work become a larger share of wall time). TTFT rises steadily with <code>c</code> on both configs because all <code>c</code> simultaneous arrivals enter prefill together, competing for the same compute-bound ~4.6k prompt tok/s ceiling.
         </div>
 
         <div class="grid-2" style="margin-bottom:1rem;">
@@ -388,11 +656,11 @@
           </div>
         </div>
 
-        <!-- CHUNKY EDITORIAL VRAM PARTITION BARS -->
+        <!-- VRAM PARTITION BARS -->
         <div style="margin:1rem 0;padding:0.95rem;background:var(--bg-subtle);border:2px solid var(--border);">
           <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.65rem;">
             <h4 class="mono" style="font-size:0.74rem;text-transform:uppercase;">A10G VRAM Budget Partitioning (0.90 × 23,028 MiB = 20.24 GiB)</h4>
-            <span class="mono" style="font-size:0.67rem;color:var(--ink-muted);">Qwen2.5-7B GQA KV = 57,344 B/tok (56.0 KiB) theoretical · Peak KV in run ≤ 12.4% (0 preemptions)</span>
+            <span class="mono" style="font-size:0.67rem;color:var(--ink-muted);">GQA KV tensor = 56.0 KiB/tok (raw) · Logged ceilings: 82,944 vs 250,880 tok · Peak used ≤ 12.4% (0 preemptions)</span>
           </div>
           <div id="vram-bars"></div>
         </div>
@@ -419,11 +687,11 @@
         </div>
       </div>
 
-      <!-- 472-TRACE INSPECTOR -->
+      <!-- PER-REQUEST TRACES -->
       <div class="card">
         <div class="filter-bar">
           <div>
-            <h3>Recorded Request-Level SSE Trace Ledger</h3>
+            <h3>Per-Request SSE Traces</h3>
             <p class="mono" id="trace-count-readout" style="font-size:0.68rem;color:var(--ink-muted);margin-top:0.2rem;">Loading traces...</p>
           </div>
           <div class="filter-controls">
@@ -459,44 +727,44 @@
       </div>
     </section>
 
-    <!-- §05 ENGINEERING TRADE-OFFS & REPRODUCIBILITY -->
+    <!-- §05 LIMITS & REPRODUCIBILITY -->
     <section class="section" id="tradeoffs">
-      <div class="section-kicker">§05 · Engineering Trade-Offs, Limits &amp; Reproducibility</div>
-      <h2>Staff-level caveats documented honestly instead of hidden</h2>
+      <div class="section-kicker">§05 · Limits, Trade-Offs &amp; Reproducibility</div>
+      <h2>Limits of this benchmark</h2>
       <p class="section-intro">
-        Every benchmark has boundary conditions. Below are the exact physics nuances, quality caveats, and next hardening steps audited during our Staff ML Inference review.
+        What the run does not show, and what a production qualification would add.
       </p>
 
       <div class="grid-2" style="margin-bottom:1.15rem;">
         <div class="card" style="border-top:5px solid var(--indigo);">
-          <span class="tag tag-indigo" style="margin-bottom:0.4rem;">Physics 01 · Roofline &amp; Step Boundaries</span>
-          <h3 style="margin-bottom:0.4rem;">Why c=1 speedup (3.07×) beats the 2.70× weight ratio</h3>
+          <span class="tag tag-indigo" style="margin-bottom:0.4rem;">Note 01 · c=16 Median TTFT Anomaly</span>
+          <h3 style="margin-bottom:0.4rem;">Why AWQ4's c=16 TTFT p50 (455.4 ms) exceeded BF16 (389.0 ms)</h3>
           <p style="font-size:0.88rem;color:var(--ink-muted);">
-            Subtracting the indexed FP16 input embedding table (~1.09 GB, looked up per token rather than streamed across all rows) leaves ~14.24 GB (BF16) vs. ~4.58 GB (AWQ4) of streamed weights—a <strong>3.11×</strong> streamed-byte ratio that directly explains the <strong>3.07×</strong> c=1 speedup (30.5 → 93.6 tok/s, both running at ~72% effective GDDR6 bandwidth efficiency). Meanwhile, AWQ4's higher c=16 TTFT p50 (455.4 vs 389.0 ms) is a scheduler step-boundary cohort split (1/5/10 vs 1/9/6), not a prefill regression—both prefills run compute-bound at ~4.6k prompt tok/s.
+            At <code>c=16</code>, the 16 simultaneous arrivals were admitted across three vLLM scheduler steps in slightly different group sizes, placing the median (8th) request into a later prefill batch for AWQ4 than for BF16. Both models ran compute-bound prefill at ~4.6k prompt tok/s, and AWQ4 still finished with lower p95 TTFT (<code>544.2 ms</code> vs. <code>590.5 ms</code>).
           </p>
         </div>
 
         <div class="card" style="border-top:5px solid var(--amber);">
-          <span class="tag tag-amber" style="margin-bottom:0.4rem;">Caveat 02 · AWQ 4-bit Quality &amp; Kernel</span>
-          <h3 style="margin-bottom:0.4rem;">Throughput measured; accuracy &amp; Marlin kernel unverified</h3>
+          <span class="tag tag-amber" style="margin-bottom:0.4rem;">Limit 02 · AWQ 4-bit Quality &amp; Kernel</span>
+          <h3 style="margin-bottom:0.4rem;">Throughput measured; accuracy and kernel dispatch unverified</h3>
           <p style="font-size:0.88rem;color:var(--ink-muted);">
-            <strong>Quality / perplexity was NOT evaluated on <code>Qwen2.5-7B-Instruct-AWQ</code> in this run.</strong> Before replacing BF16 in production (especially for JSON extraction, code, or math), run paired task-level golden evals with confidence intervals. Similarly, <code>detected_kernel: "awq"</code> was logged by substring fallback; Marlin vs. legacy AWQ kernel dispatch was not independently captured.
+            <strong>Accuracy and perplexity were not evaluated on <code>Qwen2.5-7B-Instruct-AWQ</code> in this run.</strong> Before swapping BF16 out in production—especially for structured JSON, code, or math—run paired task-level golden evals with confidence intervals. In addition, the startup log parser recorded <code>detected_kernel: "awq"</code> (while the static config label reads Marlin), so whether vLLM dispatched the Marlin or legacy AWQ kernel was not independently confirmed.
           </p>
         </div>
 
         <div class="card" style="border-top:5px solid var(--pass);">
-          <span class="tag tag-pass" style="margin-bottom:0.4rem;">Scope 03 · Workload &amp; Statistical Bounds</span>
-          <h3 style="margin-bottom:0.4rem;">Synchronous short-prompt waves vs. long-context RAG</h3>
+          <span class="tag tag-pass" style="margin-bottom:0.4rem;">Limit 03 · Workload &amp; Sample Size</span>
+          <h3 style="margin-bottom:0.4rem;">Simultaneous short-prompt waves vs. long-context RAG</h3>
           <p style="font-size:0.88rem;color:var(--ink-muted);">
-            All 432 GPU completions hit 160 tokens with ~126-token prompts and barrier arrivals (<code>c=32</code> was a single 3.06 s wave). Peak KV reached only 12.4% (BF16) / 4.1% (AWQ4) with <code>preemptions_delta = 0</code>—so the 3.02× KV capacity advantage (40 → 122 full-2k seqs) is a measured headroom ceiling, not an observed preemption recovery. With n=12–32, p99 equals the sample max.
+            All 432 GPU completions hit 160 output tokens on ~126-token prompts with all requests released simultaneously (<code>c=32</code> was a single 3.06 s wave). In the <code>c=1..32</code> sweep, peak KV usage reached only 12.4% (BF16) and 4.1% (AWQ4)—and 8.2% under the <code>c=64</code> AWQ4 burst—with <code>preemptions_delta = 0</code> across all runs, so the 3.02× KV token advantage (40 → 122 full-2k seqs) is a startup headroom ceiling rather than an observed preemption recovery. With 12–32 samples per cell, tail percentiles (p99) are single observations.
           </p>
         </div>
 
         <div class="card" style="border-top:5px solid var(--fail);">
-          <span class="tag tag-fail" style="margin-bottom:0.4rem;">Next 04 · Production Hardening Path</span>
-          <h3 style="margin-bottom:0.4rem;">What we would run in a v2 production qualification</h3>
+          <span class="tag tag-fail" style="margin-bottom:0.4rem;">Next 04 · Production Qualification</span>
+          <h3 style="margin-bottom:0.4rem;">What a production qualification needs</h3>
           <p style="font-size:0.88rem;color:var(--ink-muted);">
-            (1) Pin immutable <code>vllm/vllm-openai@sha256:...</code> digest instead of <code>:latest</code>; (2) route GPU overload runs over the real FastAPI gateway socket with wave-scaled <code>Retry-After: 3</code> and pre-admission timer start; (3) run 60 s+ open-loop Poisson sweeps with variable output lengths and 4k–8k RAG prompts; (4) separate cold Hub download (186 s / 90 s) from warm load (64 s).
+            (1) Pin an immutable <code>vllm/vllm-openai@sha256:...</code> digest instead of <code>:latest</code>; (2) route the GPU overload sweep through the FastAPI gateway socket with a pre-admission timer and wave-scaled <code>Retry-After: 3</code>; (3) run 60 s+ open-loop Poisson traffic with variable output lengths and 4k–8k prompts; (4) separate cold Hub weight downloads (BF16 <code>186 s</code>, AWQ4 <code>90 s</code>) from warm local reload (AWQ4 <code>64 s</code>).
           </p>
         </div>
       </div>
@@ -510,16 +778,17 @@ uv run pytest -v
 uv run vllm-bench serve --host 127.0.0.1 --port 8080 --mode gateway --upstream http://127.0.0.1:8000
 
 # Reproduce on NVIDIA A10G via Hugging Face Jobs
+# (:latest resolved to vLLM 0.35.0 on the run date; pin a sha256 digest for strict reproducibility)
 hf jobs uv run --image vllm/vllm-openai:latest --flavor a10g-small \
   -e HF_JOB_FLAVOR=a10g-small -e GPU_HOURLY_USD=1.00 --secrets HF_TOKEN \
   --timeout 30m --name vllm-bf16-vs-awq4-a10g -d scripts/run_vllm_gpu_bench.py</code></pre>
     </section>
 
     <footer class="site-footer">
-      <span>Self-Hosted vLLM Inference Benchmark · NVIDIA A10G (<code>vllm 0.35.0</code>) · Zero fabricated metrics</span>
+      <span>Self-Hosted vLLM Inference Benchmark · NVIDIA A10G (<code>vllm 0.35.0</code>) · All figures from HF Job 6b18f04b</span>
       <span style="display:flex;gap:0.9rem;flex-wrap:wrap;">
         <a href="https://huggingface.co/jobs/ritwika96/6b18f04b6c85904311536696" target="_blank" rel="noopener">HF Job 6b18f04b</a>
-        <a href="https://huggingface.co/datasets/ritwika96/vllm-quant-benchmark-results" target="_blank" rel="noopener">472-Trace Dataset</a>
+        <a href="https://huggingface.co/datasets/ritwika96/vllm-quant-benchmark-results" target="_blank" rel="noopener">Trace Dataset (432 GPU + 40 Sheds)</a>
         <a href="https://github.com/ritwikareddykancharla/self-hosted-vllm-benchmark" target="_blank" rel="noopener">GitHub Repo</a>
       </span>
     </footer>
